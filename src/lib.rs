@@ -1,4 +1,6 @@
 pub mod audio;
+#[cfg(feature = "desktop")]
+pub mod backdrop;
 pub mod library;
 pub mod session;
 
