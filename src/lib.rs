@@ -1,3 +1,5 @@
+pub mod session;
+
 /// Returns whether the filename uses the MP3 extension, ignoring ASCII case.
 pub fn is_mp3(path: &std::path::Path) -> bool {
     path.extension()
