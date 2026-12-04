@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod library;
 pub mod session;
 
 /// Returns whether the filename uses the MP3 extension, ignoring ASCII case.
