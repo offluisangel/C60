@@ -44,3 +44,8 @@ ureq = { version = "3", default-features = false, features = ["rustls"], optiona
 # Schannel is built into Windows; no bundled TLS library is needed there.
 ureq = { version = "3", default-features = false, features = ["native-tls"], optional = true }
 windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm"], optional = true }
+
+[[bin]]
+name = "c60"
+path = "src/main.rs"
+required-features = ["desktop"]
