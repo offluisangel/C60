@@ -1,0 +1,5 @@
+/// Returns whether the filename uses the MP3 extension, ignoring ASCII case.
+pub fn is_mp3(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("mp3"))
+}

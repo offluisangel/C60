@@ -1,0 +1,46 @@
+[package]
+name = "c60"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["desktop"]
+desktop = [
+    "dep:eframe",
+    "dep:image",
+    "dep:raw-window-handle",
+    "dep:rfd",
+    "dep:semver",
+    "dep:ureq",
+    "dep:windows-sys",
+    "dep:zbus",
+]
+
+[dependencies]
+directories = "6"
+eframe = { version = "0.33", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"], optional = true }
+id3 = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
+notify = "8"
+rfd = { version = "0.15", optional = true }
+rodio = { version = "0.21", default-features = false, features = ["playback", "mp3"] }
+semver = { version = "1", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+walkdir = "2"
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+raw-window-handle = { version = "0.6", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5.19.0", optional = true }
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Schannel is built into Windows; no bundled TLS library is needed there.
+ureq = { version = "3", default-features = false, features = ["native-tls"], optional = true }
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm"], optional = true }
