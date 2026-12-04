@@ -2,6 +2,8 @@ pub mod audio;
 #[cfg(feature = "desktop")]
 pub mod backdrop;
 pub mod library;
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+pub mod mpris;
 pub mod session;
 
 /// Returns whether the filename uses the MP3 extension, ignoring ASCII case.
