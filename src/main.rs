@@ -128,7 +128,53 @@ impl Glass {
     }
 }
 
+struct UpdateCheck {
+    lookup: fn() -> Option<String>,
+    pending: Option<Receiver<Option<String>>>,
+    available: Option<String>,
+}
+
+impl Default for UpdateCheck {
+    fn default() -> Self {
+        Self {
+            lookup: || c60::updates::check_for_newer_release(env!("CARGO_PKG_VERSION")),
+            pending: None,
+            available: None,
+        }
+    }
+}
+
+impl UpdateCheck {
+    fn start(&mut self, ctx: &Context) {
+        if self.pending.is_some() {
+            return;
+        }
+        let (send, receive) = mpsc::channel();
+        let lookup = self.lookup;
+        let ctx = ctx.clone();
+        let worker = std::thread::Builder::new()
+            .name("update-check".into())
+            .spawn(move || {
+                let _ = send.send(lookup());
+                ctx.request_repaint();
+            });
+        if worker.is_ok() {
+            self.pending = Some(receive);
+        }
+    }
+
+    fn poll(&mut self) {
+        match self.pending.as_ref().map(Receiver::try_recv) {
+            Some(Ok(available)) => self.available = available,
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {}
+            _ => return,
+        }
+        self.pending = None;
+    }
+}
+
 struct Player {
+    updates: UpdateCheck,
     backdrop: Option<Backdrop>,
     glass: Glass,
     audio: Audio,
@@ -173,6 +219,7 @@ impl Player {
         };
         let library = Library::new(session.folders.clone());
         let mut player = Self {
+            updates: UpdateCheck::default(),
             backdrop: None,
             glass: Glass::default(),
             audio: Audio::default(),
@@ -553,12 +600,33 @@ impl Player {
     fn options_menu(&mut self, ui: &mut egui::Ui) {
         let button = transport_style::button(ui, Icon::Options, 28.0, true);
         let frame = egui::Frame::popup(ui.style()).fill(CONTROL_SURFACE);
-        egui::Popup::menu(&button).frame(frame).show(|ui| {
+        let popup = egui::Popup::menu(&button).frame(frame);
+        let popup_id = popup.get_id();
+        let shown = popup.show(|ui| {
             warm_button_style(ui);
             ui.checkbox(&mut self.session.crossfade, "Crossfade (8 s)");
             ui.checkbox(&mut self.session.frosted_glass, "Frosted glass");
             if self.session.frosted_glass && !self.glass.active {
                 ui.label("Frosted glass is unavailable for this window.");
+            }
+            let check_clicked = ui
+                .add_enabled(
+                    self.updates.pending.is_none(),
+                    Button::new("Check for updates"),
+                )
+                .clicked();
+            if check_clicked {
+                self.updates.start(ui.ctx());
+            }
+            if let Some(version) = &self.updates.available {
+                ui.label(format!("{APP_NAME} {version} available"));
+                if ui
+                    .link(egui::RichText::new("View download").color(TEXT_PRIMARY))
+                    .clicked()
+                {
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::new_tab(c60::updates::RELEASES_URL));
+                }
             }
             let can_clear = !self.session.folders.is_empty() && self.picker.is_none();
             if ui
@@ -568,7 +636,13 @@ impl Player {
                 self.clear_library_confirmation = Some(button.id);
                 ui.close();
             }
+            check_clicked
         });
+        // A check stays in Options so its result can appear there without a
+        // second click. All other controls retain the normal menu behavior.
+        if shown.is_some_and(|response| response.inner) {
+            egui::Popup::open_id(ui.ctx(), popup_id);
+        }
     }
 
     fn confirm_clear_library(&mut self, ctx: &Context) {
@@ -859,6 +933,7 @@ impl Player {
         }
         #[cfg(target_os = "linux")]
         self.drain_mpris(ctx);
+        self.updates.poll();
         if self.loaded && !self.audio.is_paused() {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else if !self.session.folders.is_empty() {
@@ -2700,6 +2775,125 @@ mod tests {
                     ],
                     ..Default::default()
                 },
+            );
+        }
+    }
+
+    fn wait_for_update_check(player: &mut Player, ctx: &Context) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while player.updates.pending.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "update worker did not finish"
+            );
+            player_frame(player, ctx, egui::RawInput::default());
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn manual_update_check_leaves_music_and_ui_alone_without_an_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let track = copied_track(dir.path(), "current.mp3");
+        let mut player = Player::new(None, None);
+        let (mixer, _output) = rodio::mixer::mixer(2, 44_100);
+        player.audio = Audio::with_mixer(mixer);
+        player.open(track);
+        player.session.queue.enqueue("next.mp3".into());
+        let queue = player.session.queue.clone();
+        player.updates.lookup = || None;
+        let ctx = view_context();
+        click_button(&mut player, &ctx, "Options");
+        assert!(player.updates.pending.is_none());
+        assert!(player.updates.available.is_none());
+        click_button(&mut player, &ctx, "Check for updates");
+        wait_for_update_check(&mut player, &ctx);
+        let output = player_frame(&mut player, &ctx, egui::RawInput::default());
+        assert!(
+            painted_text(&output)
+                .iter()
+                .all(|text| text.galley.job.text != "View download")
+        );
+        assert!(
+            output
+                .platform_output
+                .commands
+                .iter()
+                .all(|command| !matches!(command, egui::OutputCommand::OpenUrl(_)))
+        );
+        assert!(player.loaded && !player.audio.is_paused());
+        assert_eq!(player.session.queue, queue);
+        assert_eq!(player.status, None);
+    }
+
+    #[test]
+    fn manual_update_notice_waits_for_an_explicit_download_click() {
+        let mut player = Player::new(None, None);
+        player.updates.lookup = || Some("v1.2.3".into());
+        let ctx = view_context();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        click_button(&mut player, &ctx, "Options");
+        click_button(&mut player, &ctx, "Check for updates");
+        click_button(&mut player, &ctx, "Options");
+        wait_for_update_check(&mut player, &ctx);
+        let hidden = frame(&mut player, &ctx, egui::RawInput::default());
+        assert!(!hidden.contains_key("View download"));
+        click_button(&mut player, &ctx, "Options");
+        let visible = player_frame(&mut player, &ctx, egui::RawInput::default());
+        let text = painted_text(&visible);
+        assert!(
+            text.iter()
+                .any(|text| text.galley.job.text == "C60 v1.2.3 available")
+        );
+        assert!(
+            visible
+                .platform_output
+                .commands
+                .iter()
+                .all(|command| !matches!(command, egui::OutputCommand::OpenUrl(_)))
+        );
+        let pos = text
+            .iter()
+            .find(|text| text.galley.job.text == "View download")
+            .unwrap()
+            .visual_bounding_rect()
+            .center();
+        for pressed in [true, false] {
+            let clicked = player_frame(
+                &mut player,
+                &ctx,
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+            );
+            let urls: Vec<_> = clicked
+                .platform_output
+                .commands
+                .iter()
+                .filter_map(|command| {
+                    if let egui::OutputCommand::OpenUrl(url) = command {
+                        Some(url.url.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert_eq!(
+                urls,
+                if pressed {
+                    vec![]
+                } else {
+                    vec![c60::updates::RELEASES_URL]
+                }
             );
         }
     }
