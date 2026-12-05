@@ -21,3 +21,21 @@ test('distinguishes missing release, unreleased builds, usable files and lookup 
   assert.equal((await loadRelease(async()=>{throw Error('offline')})).state,'unavailable');
   assert.equal((await loadRelease(request(200,[asset('c60-windows-x64.zip')]))).state,'ready');
 });
+
+const { downloadLabel, archInstallCommand } = require('../site/downloads.js');
+test('labels downloads by platform and format', () => {
+  assert.equal(downloadLabel('c60.exe'), 'Windows — Download .exe');
+  assert.equal(downloadLabel('c60-0.1.0-linux-x86_64.tar.gz'), 'Other Linux distributions — Download .tar.gz');
+  assert.equal(downloadLabel('c60.pkg.tar.zst'), 'Arch Linux — Download package');
+  assert.equal(downloadLabel('c60-windows-x64.zip'), 'Windows — Download .zip');
+});
+test('offers an Arch install command only with a safe filename and release checksum', () => {
+  const file = {...asset('c60-0.1.0-1-x86_64.pkg.tar.zst'), digest:'sha256:'+'a'.repeat(64)};
+  const command = archInstallCommand(file);
+  assert.ok(command.includes(file.browser_download_url));
+  assert.ok(command.includes('a'.repeat(64)));
+  assert.match(command,/sha256sum -c - && sudo pacman -U/);
+  for (const bad of [{digest:null},{digest:'sha256:bogus'},{name:"x'bad.pkg.tar.zst"},{name:'c60.exe'}]) {
+    assert.equal(archInstallCommand({...file,...bad}), null);
+  }
+});

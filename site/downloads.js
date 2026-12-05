@@ -28,6 +28,51 @@ async function loadRelease(request) {
   } catch { return {state: 'unavailable'}; }
 }
 
+function downloadLabel(name) {
+  if (/\.pkg\.tar\.zst$/i.test(name)) return 'Arch Linux — Download package';
+  const format = name.match(/(?:\.tar)?\.[^.]+$/)[0];
+  const windows = /\.(exe|msi)$/i.test(name) || /win(?:32|64|dows)/i.test(name);
+  const platform = windows ? 'Windows' : /\.tar\./i.test(format) ? 'Other Linux distributions' : 'Linux';
+  return `${platform} — Download ${format}`;
+}
+
+// Only interpolate a canonical release URL, a plain package name and a hex digest.
+function archInstallCommand(file) {
+  const name = file.name;
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._+-]*\.pkg\.tar\.zst$/.test(name)) return null;
+  const hash = /^sha256:([0-9a-f]{64})$/.exec(file.digest)?.[1];
+  const url = file.browser_download_url;
+  if (!hash || !url.startsWith(`${REPO}/releases/download/`)) return null;
+  const [tag, asset, ...rest] = url.slice(`${REPO}/releases/download/`.length).split('/');
+  if (!/^v?\d+\.\d+\.\d+(?:(?:%2B|\+)[\w.-]+)?$/.test(tag) || asset !== encodeURIComponent(name) || rest.length) return null;
+  return `pkg="$(mktemp -d)/${name}" && curl -fL -o "$pkg" '${url}' && printf '%s  %s\\n' '${hash}' "$pkg" | sha256sum -c - && sudo pacman -U "$pkg"`;
+}
+
+function archAction(command) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = 'Arch Linux — Copy install command';
+  const feedback = document.createElement('span');
+  feedback.setAttribute('role', 'status');
+  const manual = document.createElement('textarea');
+  manual.readOnly = true;
+  manual.hidden = true;
+  manual.value = command;
+  manual.setAttribute('aria-label', 'Arch Linux install command');
+  button.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      feedback.textContent = 'Command copied. Paste it into your terminal.';
+    } catch {
+      manual.hidden = false;
+      manual.focus();
+      manual.select();
+      feedback.textContent = 'Copy the selected command and paste it into your terminal.';
+    }
+  });
+  return [button, feedback, manual];
+}
+
 async function renderDownloads() {
   const status = document.getElementById('status');
   const result = await loadRelease(url => fetch(url, {signal: AbortSignal.timeout(6500)}));
@@ -37,14 +82,21 @@ async function renderDownloads() {
     unavailable: 'Could not check for downloads. Reload this page to try again.'
   };
   if (result.state !== 'ready') { status.textContent = messages[result.state]; return; }
-  status.textContent = `Stable release ${result.tag} · Choose the file for your system.`;
+  status.textContent = `Stable release ${result.tag} · Choose your system.`;
   const list = document.getElementById('files');
   for (const file of result.files) {
-    const link = document.createElement('a');
-    link.textContent = `Download ${file.name}`;
-    link.href = file.browser_download_url;
-    const item = document.createElement('li'); item.append(link); list.append(item);
+    const item = document.createElement('li');
+    const command = archInstallCommand(file);
+    if (command) {
+      item.append(...archAction(command));
+    } else {
+      const link = document.createElement('a');
+      link.textContent = downloadLabel(file.name);
+      link.href = file.browser_download_url;
+      item.append(link);
+    }
+    list.append(item);
   }
 }
 if (typeof document !== 'undefined') renderDownloads();
-if (typeof module !== 'undefined') module.exports = {releaseFiles, loadRelease};
+if (typeof module !== 'undefined') module.exports = {releaseFiles, loadRelease, downloadLabel, archInstallCommand};
