@@ -72,7 +72,13 @@ fn paint_button(
     let has_press_motion = primary
         || matches!(
             icon,
-            Icon::Shuffle | Icon::Previous | Icon::Next | Icon::Repeat
+            Icon::Shuffle
+                | Icon::Previous
+                | Icon::Next
+                | Icon::Repeat
+                | Icon::PlayTrack
+                | Icon::Enqueue
+                | Icon::RemoveFromQueue
         );
     let press_amount = has_press_motion.then(|| {
         let pressed = enabled && response.is_pointer_button_down_on();
@@ -805,7 +811,16 @@ mod tests {
 
     #[test]
     fn secondary_transport_buttons_use_the_same_press_motion() {
-        for icon in [Icon::Shuffle, Icon::Previous, Icon::Next, Icon::Repeat] {
+        assert_press_motion([Icon::Shuffle, Icon::Previous, Icon::Next, Icon::Repeat]);
+    }
+
+    #[test]
+    fn list_buttons_use_the_same_press_motion() {
+        assert_press_motion([Icon::PlayTrack, Icon::Enqueue, Icon::RemoveFromQueue]);
+    }
+
+    fn assert_press_motion(icons: impl IntoIterator<Item = Icon>) {
+        for icon in icons {
             for reduced_motion in [false, true] {
                 let ctx = egui::Context::default();
                 if reduced_motion {

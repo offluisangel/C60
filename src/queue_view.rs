@@ -23,6 +23,8 @@ pub(super) struct QueueRows {
     next_id: u64,
     dragging: Option<u64>,
     page_focus: Option<u64>,
+    selection: Option<usize>,
+    reveal_selection: bool,
 }
 
 enum Action {
@@ -72,6 +74,11 @@ impl QueueRows {
     pub(super) fn hide(&mut self) {
         self.cancel_drag();
         self.page_focus = None;
+    }
+
+    pub(super) fn select(&mut self, index: Option<usize>, reveal: bool) {
+        self.selection = index;
+        self.reveal_selection = reveal;
     }
 
     pub(super) fn show(
@@ -160,6 +167,12 @@ impl QueueRows {
                     let top = origin.y + (index - rows.start) as f32 * pitch;
                     let rect =
                         Rect::from_min_size(pos2(origin.x, top), vec2(width, TRACK_ROW_HEIGHT));
+                    if self.selection == Some(index) {
+                        let gutter = ui.spacing().scroll.bar_inner_margin;
+                        let mut outline = rect;
+                        outline.max.x = (outline.max.x - gutter).max(outline.min.x);
+                        super::paint_list_cursor(ui, outline);
+                    }
                     let mut row = ui.new_child(
                         egui::UiBuilder::new()
                             .id(("queue-row", id))
@@ -351,6 +364,11 @@ impl QueueRows {
                 ui.ctx().request_repaint();
             }
         }
+        if self.reveal_selection
+            && let Some(index) = self.selection
+        {
+            scroll_offset = reveal_row(scroll_offset, index, pitch, viewport.height());
+        }
         scroll_offset = scroll_offset.clamp(0.0, end_offset);
         if scroll_offset != scroll.state.offset.y {
             let mut state = scroll.state;
@@ -358,6 +376,23 @@ impl QueueRows {
             state.store(ui.ctx(), scroll.id);
             ui.ctx().request_repaint();
         }
+    }
+}
+
+pub(super) fn reveal_selection(
+    ui: &Ui,
+    scroll: &egui::scroll_area::ScrollAreaOutput<()>,
+    index: usize,
+) {
+    let mut state = scroll.state;
+    let height = scroll.inner_rect.height();
+    let pitch = TRACK_ROW_HEIGHT + ui.spacing().item_spacing.y;
+    let offset = reveal_row(state.offset.y, index, pitch, height)
+        .clamp(0.0, (scroll.content_size.y - height).max(0.0));
+    if offset != state.offset.y {
+        state.offset.y = offset;
+        state.store(ui.ctx(), scroll.id);
+        ui.ctx().request_repaint();
     }
 }
 

@@ -92,6 +92,14 @@ enum Page {
     Queue,
 }
 
+#[derive(PartialEq)]
+enum AboutDialog {
+    Closed,
+    Opening,
+    Open,
+    ReturningFocus,
+}
+
 #[derive(Default)]
 struct ShuffleCycle {
     seen: HashSet<PathBuf>,
@@ -185,6 +193,9 @@ struct Player {
     session_path: Option<PathBuf>,
     library: Library,
     page: Page,
+    library_cursor: Option<usize>,
+    queue_cursor: Option<usize>,
+    about: AboutDialog,
     query: String,
     results: Vec<(PathBuf, String, String)>,
     status: Option<String>,
@@ -230,6 +241,9 @@ impl Player {
             session_path,
             library,
             page: Page::Library,
+            library_cursor: None,
+            queue_cursor: None,
+            about: AboutDialog::Closed,
             query: String::new(),
             results: Vec::new(),
             status,
@@ -599,34 +613,21 @@ impl Player {
 
     fn options_menu(&mut self, ui: &mut egui::Ui) {
         let button = transport_style::button(ui, Icon::Options, 28.0, true);
+        if self.about == AboutDialog::ReturningFocus {
+            // egui keeps the previous modal's input barrier for one more pass.
+            if ui.memory(|memory| memory.allows_interaction(ui.layer_id())) {
+                button.request_focus();
+                self.about = AboutDialog::Closed;
+            }
+            ui.ctx().request_repaint();
+        }
         let frame = egui::Frame::popup(ui.style()).fill(CONTROL_SURFACE);
-        let popup = egui::Popup::menu(&button).frame(frame);
-        let popup_id = popup.get_id();
-        let shown = popup.show(|ui| {
+        egui::Popup::menu(&button).frame(frame).show(|ui| {
             warm_button_style(ui);
             ui.checkbox(&mut self.session.crossfade, "Crossfade (8 s)");
             ui.checkbox(&mut self.session.frosted_glass, "Frosted glass");
             if self.session.frosted_glass && !self.glass.active {
                 ui.label("Frosted glass is unavailable for this window.");
-            }
-            let check_clicked = ui
-                .add_enabled(
-                    self.updates.pending.is_none(),
-                    Button::new("Check for updates"),
-                )
-                .clicked();
-            if check_clicked {
-                self.updates.start(ui.ctx());
-            }
-            if let Some(version) = &self.updates.available {
-                ui.label(format!("{APP_NAME} {version} available"));
-                if ui
-                    .link(egui::RichText::new("View download").color(TEXT_PRIMARY))
-                    .clicked()
-                {
-                    ui.ctx()
-                        .open_url(egui::OpenUrl::new_tab(c60::updates::RELEASES_URL));
-                }
             }
             let can_clear = !self.session.folders.is_empty() && self.picker.is_none();
             if ui
@@ -636,12 +637,108 @@ impl Player {
                 self.clear_library_confirmation = Some(button.id);
                 ui.close();
             }
-            check_clicked
+            if ui.button("About").clicked() {
+                self.about = AboutDialog::Opening;
+                ui.close();
+            }
         });
-        // A check stays in Options so its result can appear there without a
-        // second click. All other controls retain the normal menu behavior.
-        if shown.is_some_and(|response| response.inner) {
-            egui::Popup::open_id(ui.ctx(), popup_id);
+    }
+
+    fn show_about(&mut self, ctx: &Context) {
+        let just_opened = match self.about {
+            AboutDialog::Opening => true,
+            AboutDialog::Open => false,
+            AboutDialog::Closed | AboutDialog::ReturningFocus => return,
+        };
+        self.about = AboutDialog::Open;
+        let frame = egui::Frame::new()
+            .fill(CONTROL_SURFACE)
+            .corner_radius(7)
+            .inner_margin(18);
+        let dialog = egui::Modal::new(egui::Id::new("about"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                const WIDTH: f32 = 272.0;
+                ui.set_width(WIDTH);
+                warm_style(ui);
+                warm_button_style(ui);
+                let visuals = ui.visuals_mut();
+                visuals.hyperlink_color = TEXT_PRIMARY;
+                visuals.widgets.noninteractive.bg_stroke =
+                    egui::Stroke::new(1.0_f32, visuals.widgets.inactive.bg_fill);
+                visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, TEXT_PRIMARY);
+                visuals.widgets.active.expansion = 0.0;
+                let spacing = ui.spacing_mut();
+                spacing.item_spacing = egui::vec2(12.0, 7.0);
+                spacing.interact_size.y = 26.0;
+                spacing.button_padding = egui::vec2(10.0, 4.0);
+
+                centered_row(ui, WIDTH, 46.0, |ui| {
+                    self.artwork.show_logo(ui, 46.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.heading(
+                            egui::RichText::new(APP_NAME)
+                                .size(28.0)
+                                .family(display_font())
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.label(
+                            egui::RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION")))
+                                .small()
+                                .color(MUTED),
+                        );
+                    });
+                });
+                ui.label(egui::RichText::new("A local MP3 player.").color(MUTED));
+                ui.separator();
+                if ui
+                    .add_enabled(
+                        self.updates.pending.is_none(),
+                        Button::new("Check for updates").corner_radius(5),
+                    )
+                    .clicked()
+                {
+                    self.updates.start(ui.ctx());
+                }
+                // Reserve room so a result arriving mid-click cannot move Close.
+                let result_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(WIDTH, result_height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_min_height(result_height);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if let Some(version) = &self.updates.available {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("{APP_NAME} {version} available"))
+                                        .color(MUTED),
+                                )
+                                .truncate(),
+                            );
+                            if ui
+                                .link(egui::RichText::new("View download").underline())
+                                .clicked()
+                            {
+                                ui.ctx()
+                                    .open_url(egui::OpenUrl::new_tab(c60::updates::RELEASES_URL));
+                            }
+                        }
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let close = ui.add(Button::new("Close").corner_radius(5));
+                    if just_opened {
+                        close.request_focus();
+                    }
+                    close.clicked()
+                })
+                .inner
+            });
+        if dialog.inner || dialog.should_close() {
+            self.about = AboutDialog::ReturningFocus;
+            ctx.request_repaint();
         }
     }
 
@@ -795,6 +892,7 @@ impl Player {
     }
 
     fn search(&mut self) {
+        self.library_cursor = None;
         self.results = self
             .library
             .search(&self.query)
@@ -808,7 +906,107 @@ impl Player {
             .collect();
     }
 
-    fn library_page(&mut self, ui: &mut egui::Ui) {
+    fn keyboard_shortcuts(&mut self, ui: &mut egui::Ui, active_tab: egui::Id) -> bool {
+        use egui::{Key, Modifiers};
+
+        let ctx = ui.ctx();
+        if self.about != AboutDialog::Closed
+            || self.clear_library_confirmation.is_some()
+            || self.picker.is_some()
+            || egui::Popup::is_any_open(ctx)
+            || !ui.input(|input| input.focused)
+            || !ui.memory(|memory| {
+                memory.allows_interaction(ui.layer_id())
+                    && memory.focused().is_none_or(|focused| focused == active_tab)
+            })
+        {
+            return false;
+        }
+        let (space, left, right, up, down, enter) = ui.input_mut(|input| {
+            let mut consume = |key, allow_repeat| {
+                let mut pressed = false;
+                input.events.retain(|event| {
+                    if let egui::Event::Key {
+                        key: event_key,
+                        pressed: true,
+                        repeat,
+                        modifiers: Modifiers::NONE,
+                        ..
+                    } = event
+                        && *event_key == key
+                    {
+                        pressed |= allow_repeat || !repeat;
+                        return false;
+                    }
+                    true
+                });
+                pressed
+            };
+            (
+                consume(Key::Space, false),
+                consume(Key::ArrowLeft, false),
+                consume(Key::ArrowRight, false),
+                consume(Key::ArrowUp, true),
+                consume(Key::ArrowDown, true),
+                consume(Key::Enter, false),
+            )
+        });
+        if left || right || up || down {
+            ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+        }
+        if space && self.can_play() {
+            self.toggle_playback();
+        }
+        if left && self.session.queue.has_previous() {
+            self.step(false);
+            self.queue_cursor = None;
+        } else if right {
+            if self.session.queue.upcoming().is_empty() {
+                self.play_next_from_library(AdvanceMode::Immediate);
+            } else {
+                self.play_next_queued(AdvanceMode::Immediate);
+            }
+            self.queue_cursor = None;
+        }
+
+        let (cursor, count) = match self.page {
+            Page::Library => (&mut self.library_cursor, self.results.len()),
+            Page::Queue => (&mut self.queue_cursor, self.session.queue.upcoming().len()),
+        };
+        if count == 0 {
+            *cursor = None;
+            return false;
+        }
+        let moved = up != down;
+        if moved {
+            *cursor = Some(match *cursor {
+                None => 0,
+                Some(index) if down => (index + 1).min(count - 1),
+                Some(index) => index.min(count - 1).saturating_sub(1),
+            });
+        }
+        if enter && let Some(index) = *cursor {
+            match self.page {
+                Page::Library => {
+                    if let Some((path, ..)) = self.results.get(index) {
+                        self.open(path.clone());
+                    }
+                }
+                Page::Queue => {
+                    if let Some(path) = self.session.queue.upcoming().get(index).cloned()
+                        && self.activate(&path, Duration::ZERO)
+                    {
+                        self.session.queue.remove_upcoming(index);
+                        self.session.queue.play_now(path);
+                        self.queue_cursor = None;
+                    }
+                }
+            }
+        }
+        moved
+    }
+
+    fn library_page(&mut self, ui: &mut egui::Ui, reveal: bool) {
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 120.0).max(70.0);
             if ui
@@ -853,7 +1051,8 @@ impl Player {
         ui.add_space(8.0);
         let mut choice = None;
         let row_height = TRACK_ROW_HEIGHT;
-        scroll_rows(ui, "library", row_height, self.results.len(), |ui, rows| {
+        let area = ScrollArea::vertical().id_salt("library");
+        let scroll = area.show_rows(ui, row_height, self.results.len(), |ui, rows| {
             let visible = thumbnail_rows(
                 rows.clone(),
                 ui.cursor().min.y,
@@ -870,12 +1069,17 @@ impl Player {
                 let active = self.session.queue.current() == Some(path.as_path());
                 let width = ui.available_width();
                 let gutter = ui.spacing().scroll.bar_inner_margin;
-                if active {
+                if active || self.library_cursor == Some(index) {
                     let row = egui::Rect::from_min_size(
                         ui.cursor().min,
                         egui::vec2((width - gutter).max(0.0), row_height),
                     );
-                    ui.painter().rect_filled(row, 6, ACTIVE_ROW);
+                    if active {
+                        ui.painter().rect_filled(row, 6, ACTIVE_ROW);
+                    }
+                    if self.library_cursor == Some(index) {
+                        paint_list_cursor(ui, row);
+                    }
                 }
                 ui.allocate_ui_with_layout(
                     egui::vec2(width, row_height),
@@ -907,6 +1111,9 @@ impl Player {
                 );
             }
         });
+        if reveal && let Some(index) = self.library_cursor {
+            queue_view::reveal_selection(ui, &scroll, index);
+        }
         match choice {
             Some((TrackAction::Play, path)) => self.open(path),
             Some((TrackAction::Queue, path)) => {
@@ -979,13 +1186,11 @@ impl Player {
                                 );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        self.options_menu(ui);
-                                    },
+                                    |ui| self.options_menu(ui),
                                 );
                             });
                             ui.add_space(7.0);
-                            let queue_tab = egui::Frame::new()
+                            let (library_tab, queue_tab) = egui::Frame::new()
                                 .fill(CONTROL_SURFACE)
                                 .corner_radius(7)
                                 .inner_margin(3)
@@ -1009,25 +1214,33 @@ impl Player {
                                         if queue.clicked() {
                                             self.page = Page::Queue;
                                         }
-                                        queue.id
+                                        (library.id, queue.id)
                                     })
                                     .inner
                                 })
                                 .inner;
                             ui.add_space(9.0);
+                            let active_tab = match self.page {
+                                Page::Library => library_tab,
+                                Page::Queue => queue_tab,
+                            };
+                            let reveal = self.keyboard_shortcuts(ui, active_tab);
                             match self.page {
                                 Page::Library => {
                                     self.queue_rows.hide();
-                                    self.library_page(ui);
+                                    self.library_page(ui, reveal);
                                 }
-                                Page::Queue => self.queue_rows.show(
-                                    ui,
-                                    queue_tab,
-                                    &mut self.session.queue,
-                                    self.library.tracks(),
-                                    &mut self.thumbnails,
-                                    self.glass.secondary_text_color(),
-                                ),
+                                Page::Queue => {
+                                    self.queue_rows.select(self.queue_cursor, reveal);
+                                    self.queue_rows.show(
+                                        ui,
+                                        queue_tab,
+                                        &mut self.session.queue,
+                                        self.library.tracks(),
+                                        &mut self.thumbnails,
+                                        self.glass.secondary_text_color(),
+                                    );
+                                }
                             }
                         },
                     );
@@ -1054,6 +1267,7 @@ impl Player {
                 });
             });
         self.confirm_clear_library(ctx);
+        self.show_about(ctx);
         if self.session.crossfade
             && self.loaded
             && self.preview_seek.is_none()
@@ -1230,16 +1444,13 @@ fn library_style(ui: &mut egui::Ui) {
     spacing.scroll = egui::style::ScrollStyle::solid();
 }
 
-fn scroll_rows(
-    ui: &mut egui::Ui,
-    id: &str,
-    row_height: f32,
-    count: usize,
-    mut contents: impl FnMut(&mut egui::Ui, std::ops::Range<usize>),
-) {
-    ScrollArea::vertical()
-        .id_salt(id)
-        .show_rows(ui, row_height, count, |ui, rows| contents(ui, rows));
+fn paint_list_cursor(ui: &egui::Ui, rect: egui::Rect) {
+    ui.painter().rect_stroke(
+        rect.shrink(1.0),
+        6,
+        egui::Stroke::new(1.5_f32, TEXT_PRIMARY),
+        egui::StrokeKind::Inside,
+    );
 }
 
 fn thumbnail_rows(
@@ -2662,8 +2873,111 @@ mod tests {
         let nodes = output.platform_output.accesskit_update.unwrap().nodes;
         let has_label = |label| nodes.iter().any(|(_, node)| node.label() == Some(label));
         assert!(has_label("Crossfade (8 s)"));
+        assert!(has_label("Frosted glass"));
         assert!(has_label("Clear library…"));
         assert!(!has_label("Reduce motion"));
+    }
+
+    #[test]
+    fn about_is_last_in_options_and_escape_returns_focus_to_the_cog() {
+        let mut player = Player::new(None, None);
+        let ctx = view_context();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let initial = player_frame(&mut player, &ctx, egui::RawInput::default());
+        assert!(
+            queue_node_ids(&initial, "About").is_empty(),
+            "no header button"
+        );
+        let options = queue_node_ids(&initial, "Options")[0];
+
+        click_button(&mut player, &ctx, "Options");
+        let menu = frame(&mut player, &ctx, egui::RawInput::default());
+        let [crossfade, glass, clear, about] = [
+            "Crossfade (8 s)",
+            "Frosted glass",
+            "Clear library…",
+            "About",
+        ]
+        .map(|label| menu[label].y);
+        assert!(crossfade < glass && glass < clear && clear < about);
+
+        click_button(&mut player, &ctx, "About");
+        let dialog = player_frame(&mut player, &ctx, egui::RawInput::default());
+        assert!(queue_node_ids(&dialog, "Crossfade (8 s)").is_empty());
+        assert_eq!(queue_node_ids(&dialog, "Close"), [queue_focus(&dialog)]);
+        shortcut(&mut player, &ctx, egui::Key::Escape);
+        let dismissed = player_frame(&mut player, &ctx, egui::RawInput::default());
+        assert!(queue_node_ids(&dismissed, "Close").is_empty());
+        assert!(queue_node_ids(&dismissed, "About").is_empty());
+        assert_eq!(queue_focus(&dismissed), options);
+    }
+
+    #[test]
+    fn about_uses_the_apps_warm_palette_and_bundled_lockup() {
+        let mut player = Player::new(None, None);
+        let ctx = view_context();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        open_about(&mut player, &ctx);
+        let output = player_frame(&mut player, &ctx, egui::RawInput::default());
+        let text = painted_text(&output);
+        let label = |name| {
+            text.iter()
+                .copied()
+                .find(|text| text.galley.text() == name)
+                .unwrap()
+        };
+        let close = label("Close").visual_bounding_rect().center();
+        let check = label("Check for updates").visual_bounding_rect().center();
+        let rects = || {
+            output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) => Some(rect),
+                _ => None,
+            })
+        };
+        let panel = rects()
+            .find(|rect| rect.fill == CONTROL_SURFACE && rect.rect.contains(close))
+            .expect("opaque warm About panel");
+        assert!((5..=9).contains(&panel.corner_radius.nw));
+        let title = text
+            .iter()
+            .find(|text| text.galley.text() == APP_NAME && panel.rect.contains(text.pos))
+            .expect("C60 modal wordmark");
+        assert_eq!(
+            title.galley.job.sections[0].format.font_id.family,
+            display_font()
+        );
+        assert_eq!(title.galley.job.sections[0].format.color, TEXT_PRIMARY);
+        let version = label(concat!("Version ", env!("CARGO_PKG_VERSION")));
+        let description = label("A local MP3 player.");
+        for muted in [version, description] {
+            assert_eq!(muted.galley.job.sections[0].format.color, MUTED);
+        }
+        let header_logo = rects()
+            .find(|rect| {
+                rect.fill_texture_id() != egui::TextureId::default()
+                    && rect.rect.left() < 30.0
+                    && rect.rect.right() < 60.0
+                    && rect.rect.center().y < 65.0
+            })
+            .expect("bundled header turntable");
+        let dialog_logo = rects()
+            .find(|rect| {
+                rect.fill_texture_id() == header_logo.fill_texture_id()
+                    && panel.rect.contains(rect.rect.center())
+            })
+            .expect("About turntable");
+        assert!(dialog_logo.rect.width() > header_logo.rect.width());
+        assert!(dialog_logo.rect.right() < title.pos.x);
+        assert!(rects().any(|rect| {
+            rect.rect.contains(check)
+                && rect.fill == egui::Color32::from_rgb(83, 57, 48)
+                && rect.corner_radius.nw == 5
+        }));
+        assert!(
+            rects().any(|rect| rect.rect.contains(close) && rect.stroke.color == TEXT_PRIMARY),
+            "focused Close has a warm outline"
+        );
     }
 
     #[test]
@@ -2753,6 +3067,11 @@ mod tests {
         assert_eq!(reopened.session.queue, queue);
     }
 
+    fn open_about(player: &mut Player, ctx: &Context) {
+        click_button(player, ctx, "Options");
+        click_button(player, ctx, "About");
+    }
+
     fn click_button(player: &mut Player, ctx: &Context, label: &str) {
         let position = frame(player, ctx, egui::RawInput::default())[label];
         click_position(player, ctx, position);
@@ -2777,6 +3096,101 @@ mod tests {
                 },
             );
         }
+    }
+
+    fn shortcut(player: &mut Player, ctx: &Context, key: egui::Key) {
+        for pressed in [true, false] {
+            player_frame(
+                player,
+                ctx,
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn keyboard_shortcuts_select_play_pause_and_change_tracks() {
+        use egui::Key;
+        let dir = tempfile::tempdir().unwrap();
+        let first = copied_track(dir.path(), "first.mp3");
+        let second = copied_track(dir.path(), "second.mp3");
+        let third = copied_track(dir.path(), "third.mp3");
+        let mut player = Player::new(None, None);
+        let (mixer, _output) = rodio::mixer::mixer(2, 44_100);
+        player.audio = Audio::with_mixer(mixer);
+        player.results = [&first, &second]
+            .into_iter()
+            .map(|path| (path.clone(), track_name(path), String::new()))
+            .collect();
+        let ctx = view_context();
+        shortcut(&mut player, &ctx, Key::ArrowDown);
+        shortcut(&mut player, &ctx, Key::ArrowDown);
+        assert!(player.session.queue.current().is_none());
+        shortcut(&mut player, &ctx, Key::ArrowUp);
+        shortcut(&mut player, &ctx, Key::Enter);
+        assert_eq!(player.session.queue.current(), Some(first.as_path()));
+        shortcut(&mut player, &ctx, Key::Space);
+        assert!(player.audio.is_paused());
+        shortcut(&mut player, &ctx, Key::Space);
+        assert!(!player.audio.is_paused());
+        player.session.queue.enqueue(second.clone());
+        player.session.queue.enqueue(third.clone());
+        shortcut(&mut player, &ctx, Key::ArrowRight);
+        assert_eq!(player.session.queue.current(), Some(second.as_path()));
+        shortcut(&mut player, &ctx, Key::ArrowLeft);
+        assert_eq!(player.session.queue.current(), Some(first.as_path()));
+        player.session.queue.enqueue(second.clone());
+        player.page = Page::Queue;
+        shortcut(&mut player, &ctx, Key::ArrowDown);
+        shortcut(&mut player, &ctx, Key::ArrowDown);
+        shortcut(&mut player, &ctx, Key::Enter);
+        assert_eq!(player.session.queue.current(), Some(second.as_path()));
+        assert_eq!(player.session.queue.upcoming().front(), Some(&third));
+    }
+
+    #[test]
+    fn modified_arrows_do_not_select_a_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let track = copied_track(dir.path(), "first.mp3");
+        let mut player = Player::new(None, None);
+        let (mixer, _output) = rodio::mixer::mixer(2, 44_100);
+        player.audio = Audio::with_mixer(mixer);
+        player.results = vec![(track.clone(), "first".into(), String::new())];
+        let ctx = view_context();
+        let key = egui::Key::ArrowDown;
+        for modifiers in [egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
+            for pressed in [true, false] {
+                player_frame(
+                    &mut player,
+                    &ctx,
+                    egui::RawInput {
+                        modifiers,
+                        events: vec![egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers,
+                        }],
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        shortcut(&mut player, &ctx, egui::Key::Enter);
+        assert!(player.session.queue.current().is_none());
+        shortcut(&mut player, &ctx, key);
+        shortcut(&mut player, &ctx, egui::Key::Enter);
+        assert_eq!(player.session.queue.current(), Some(track.as_path()));
     }
 
     fn wait_for_update_check(player: &mut Player, ctx: &Context) {
@@ -2804,6 +3218,11 @@ mod tests {
         player.updates.lookup = || None;
         let ctx = view_context();
         click_button(&mut player, &ctx, "Options");
+        assert!(
+            !frame(&mut player, &ctx, egui::RawInput::default()).contains_key("Check for updates")
+        );
+        shortcut(&mut player, &ctx, egui::Key::Escape);
+        open_about(&mut player, &ctx);
         assert!(player.updates.pending.is_none());
         assert!(player.updates.available.is_none());
         click_button(&mut player, &ctx, "Check for updates");
@@ -2832,13 +3251,19 @@ mod tests {
         player.updates.lookup = || Some("v1.2.3".into());
         let ctx = view_context();
         ctx.all_styles_mut(|style| style.animation_time = 0.0);
-        click_button(&mut player, &ctx, "Options");
+        open_about(&mut player, &ctx);
+        let close = frame(&mut player, &ctx, egui::RawInput::default())["Close"];
         click_button(&mut player, &ctx, "Check for updates");
-        click_button(&mut player, &ctx, "Options");
         wait_for_update_check(&mut player, &ctx);
+        // The release notice must not displace the existing Close target.
+        assert_eq!(
+            frame(&mut player, &ctx, egui::RawInput::default())["Close"],
+            close
+        );
+        click_position(&mut player, &ctx, close);
         let hidden = frame(&mut player, &ctx, egui::RawInput::default());
         assert!(!hidden.contains_key("View download"));
-        click_button(&mut player, &ctx, "Options");
+        open_about(&mut player, &ctx);
         let visible = player_frame(&mut player, &ctx, egui::RawInput::default());
         let text = painted_text(&visible);
         assert!(
