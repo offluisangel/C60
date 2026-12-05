@@ -8,8 +8,11 @@ const LATEST_RELEASE_API: &str =
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RESPONSE_BYTES: u64 = 256 * 1024;
 
-/// Official releases page, for the user to open explicitly.
+/// Official latest release on GitHub.
 pub const RELEASES_URL: &str = "https://github.com/offluisangel/C60/releases/latest";
+
+/// Official C60 downloads page, opened only at the user's request.
+pub const DOWNLOADS_URL: &str = "https://offluisangel.github.io/C60/";
 
 /// Checks synchronously for a newer stable release. Call this from a UI worker.
 ///

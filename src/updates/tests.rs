@@ -1,6 +1,6 @@
 use std::io::{self, Read};
 
-use super::{MAX_RESPONSE_BYTES, RELEASES_URL, check_with};
+use super::{DOWNLOADS_URL, MAX_RESPONSE_BYTES, RELEASES_URL, check_with};
 
 fn lookup(current: &str, status: u16, json: &str) -> Option<String> {
     check_with(current, |_| Some((status, json.as_bytes())))
@@ -8,6 +8,7 @@ fn lookup(current: &str, status: u16, json: &str) -> Option<String> {
 
 #[test]
 fn release_lookup_and_download_use_the_official_project_urls() {
+    assert_eq!(DOWNLOADS_URL, "https://offluisangel.github.io/C60/");
     assert_eq!(
         RELEASES_URL,
         "https://github.com/offluisangel/C60/releases/latest"

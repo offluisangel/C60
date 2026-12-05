@@ -722,7 +722,7 @@ impl Player {
                                 .clicked()
                             {
                                 ui.ctx()
-                                    .open_url(egui::OpenUrl::new_tab(c60::updates::RELEASES_URL));
+                                    .open_url(egui::OpenUrl::new_tab(c60::updates::DOWNLOADS_URL));
                             }
                         }
                     },
@@ -3317,7 +3317,7 @@ mod tests {
                 if pressed {
                     vec![]
                 } else {
-                    vec![c60::updates::RELEASES_URL]
+                    vec!["https://offluisangel.github.io/C60/"]
                 }
             );
         }

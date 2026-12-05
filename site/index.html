@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#140c09">
+  <meta name="description" content="C60 is a desktop MP3 player for your own music. Browse your library, line up a queue and find the latest download.">
+  <title>C60 - MP3 player</title>
+  <link rel="icon" href="img/turntable.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css">
+  <script defer src="downloads.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header><a class="brand" href="#main"><img src="img/turntable.svg" alt="" width="32" height="32">C60</a><nav aria-label="Primary"><a href="#controls">Controls</a><a href="#install">Downloads</a></nav></header>
+  <main id="main">
+    <section class="hero" aria-labelledby="title">
+      <div class="intro"><h1 id="title">Put a record<br><em>on.</em></h1>
+        <p class="lead">A local MP3 player for the albums you keep. Pick a folder, cue a track, and line up what plays next.</p>
+        <div class="actions"><a class="cta" href="#install">See downloads <span aria-hidden="true">↓</span></a></div>
+      </div>
+      <figure><div class="sleeve"><div class="sleeve-top"><b>C60</b><span>STEREO</span></div>
+        <svg class="record" viewBox="0 0 440 270" role="img" aria-labelledby="disc-title"><title id="disc-title">Illustration of a cream vinyl record and orange tonearm</title>
+          <rect x="15" y="20" width="410" height="230" rx="12" fill="#2b1813" stroke="#77594d"/>
+          <!-- Keep the record and tonearm in the app icon's shared coordinates. -->
+          <g transform="translate(47 5)">
+            <g class="disc">
+              <circle cx="123" cy="130" r="101" fill="#FDEDEB"/>
+                <g fill="none" stroke="#140C09" stroke-width="8" stroke-linecap="round">
+                  <path d="M49 101 A81 81 0 0 1 118 49 M68 103 A60 60 0 0 1 117 72"/>
+                  <path d="M134 188 A60 60 0 0 0 180 148 M134 210 A81 81 0 0 0 201 151"/>
+                </g>
+                <circle cx="123" cy="130" r="34" fill="#E15D33" stroke="#140C09" stroke-width="4"/>
+                <circle cx="123" cy="130" r="6" fill="#140C09"/>
+            </g>
+            <path d="M232 31 L228 72 Q228 80 222 87 L195 116" fill="none" stroke="#140C09" stroke-width="18" stroke-linecap="round"/>
+              <path d="M232 31 L228 72 Q228 80 222 87 L195 116" fill="none" stroke="#E15D33" stroke-width="10" stroke-linecap="round"/>
+              <rect x="183" y="104" width="20" height="32" rx="6" transform="rotate(40 193 120)" fill="#E15D33" stroke="#140C09" stroke-width="4"/>
+          </g>
+          <circle cx="380" cy="205" r="9" fill="#140c09" stroke="#77594d"/><path d="m380 205 4-5" stroke="#e15d33" stroke-width="2"/>
+        </svg>
+        <div class="sleeve-bottom"><span>LOCAL MP3 PLAYER</span><i aria-hidden="true"></i><span>33⅓</span></div></div>
+        <figcaption>Turntable study <span>Artwork / C60</span></figcaption>
+      </figure>
+    </section>
+    <section class="manual" id="controls"><div><h2>In rotation.</h2><p>Browse the library without interrupting a song. Use the queue to choose which tracks follow it.</p></div>
+      <dl><div><dt>Browse the list</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd></div><div><dt>Play selection</dt><dd><kbd>Enter</kbd></dd></div><div><dt>Pause / resume</dt><dd><kbd>Space</kbd></dd></div><div><dt>Previous / next</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd></div></dl>
+    </section>
+    <section class="manual" id="install"><div><h2>On your desktop.</h2><p>Downloads come from the official C60 release. Already using C60? Check for updates in Options → About.</p></div>
+      <div class="downloads"><h3>Download C60</h3><p id="status" role="status">Checking the latest release…</p><ul id="files"></ul><noscript><p>Enable JavaScript to see available downloads here.</p></noscript></div>
+    </section>
+  </main><footer><a href="https://github.com/offluisangel/C60">Source on GitHub ↗</a><a href="#main">Back to top ↑</a></footer>
+</body></html>
