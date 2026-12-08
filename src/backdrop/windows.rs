@@ -14,7 +14,7 @@ pub(super) fn apply(frame: &eframe::Frame, requested: bool) -> bool {
         return false;
     };
 
-    apply_backdrop(requested, |acrylic| {
+    match apply_backdrop(requested, |acrylic| {
         let kind: DWM_SYSTEMBACKDROP_TYPE = if acrylic {
             DWMSBT_TRANSIENTWINDOW
         } else {
@@ -28,15 +28,30 @@ pub(super) fn apply(frame: &eframe::Frame, requested: bool) -> bool {
                 size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
             )
         }
-    })
+    }) {
+        BackdropState::Active => true,
+        BackdropState::Inactive => false,
+        BackdropState::Unknown => {
+            eprintln!("C60: failed to reset the Windows system backdrop after the requested state could not be applied");
+            false
+        }
+    }
 }
 
-fn apply_backdrop(requested: bool, mut set_backdrop: impl FnMut(bool) -> i32) -> bool {
+fn apply_backdrop(requested: bool, mut set_backdrop: impl FnMut(bool) -> i32) -> BackdropState {
     if requested && set_backdrop(true) >= 0 {
-        return true;
+        return BackdropState::Active;
     }
-    let _ = set_backdrop(false);
-    false
+    if set_backdrop(false) < 0 {
+        return BackdropState::Unknown;
+    }
+    BackdropState::Inactive
+}
+
+enum BackdropState {
+    Active,
+    Inactive,
+    Unknown,
 }
 
 #[cfg(test)]
@@ -44,13 +59,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reports_reset_failure_without_claiming_backdrop_is_active() {
+        let mut results = [0, -1].into_iter();
+        let state = apply_backdrop(true, |_| results.next().unwrap());
+
+        assert!(matches!(state, BackdropState::Unknown));
+    }
+
+    #[test]
     fn uses_acrylic_only_when_requested_and_dwm_accepts_it() {
         for (requested, status, expected, expected_calls) in [
-            (true, 0, true, &[true][..]),
-            (true, 1, true, &[true]),
-            (true, -1, false, &[true, false]),
-            (false, 0, false, &[false]),
-            (false, -1, false, &[false]),
+            (true, 0, BackdropState::Active, &[true][..]),
+            (true, 1, BackdropState::Active, &[true]),
+            (true, -1, BackdropState::Inactive, &[true, false]),
+            (false, 0, BackdropState::Inactive, &[false]),
+            (false, -1, BackdropState::Unknown, &[false]),
         ] {
             let mut calls = Vec::new();
             let effective = apply_backdrop(requested, |acrylic| {
@@ -58,7 +81,12 @@ mod tests {
                 status
             });
             assert_eq!(calls, expected_calls);
-            assert_eq!(effective, expected);
+            assert!(matches!(
+                (effective, expected),
+                (BackdropState::Active, BackdropState::Active)
+                    | (BackdropState::Inactive, BackdropState::Inactive)
+                    | (BackdropState::Unknown, BackdropState::Unknown)
+            ));
         }
     }
 }
