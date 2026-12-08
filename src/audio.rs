@@ -1,13 +1,26 @@
 use std::fs::File;
-use std::io::BufReader;
-use std::panic::catch_unwind;
+use std::io::{self, BufReader, Read, Seek};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use rodio::decoder::DecoderError;
 use rodio::mixer::Mixer;
 use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
+use symphonia::{
+    core::{
+        codecs::{CODEC_TYPE_MP3, CODEC_TYPE_NULL},
+        errors::Error as ProbeError,
+        formats::FormatOptions,
+        io::MediaSourceStream,
+        probe::Hint,
+    },
+    default::get_probe,
+};
+
+use crate::AudioFormat;
 
 pub const CROSSFADE_DURATION: Duration = Duration::from_secs(8);
 
@@ -15,21 +28,92 @@ pub fn open_mp3(path: &Path) -> Result<Decoder<BufReader<File>>, String> {
     if !crate::is_mp3(path) {
         return Err(format!("Not an MP3 file: {}", path.display()));
     }
-    let file =
-        File::open(path).map_err(|e| format!("Cannot open MP3 '{}': {e}", path.display()))?;
-    let decode_error = |reason: &str| format!("Cannot decode MP3 '{}': {reason}", path.display());
-    let mut decoder = catch_unwind(|| Decoder::try_from(file))
-        .map_err(|_| decode_error("invalid MP3 data"))?
-        .map_err(|e| decode_error(&e.to_string()))?;
-    if decoder.current_span_len() == Some(0) {
-        if decoder.next().is_none() {
-            return Err(decode_error("no audio frames"));
+    open_decoder(path, AudioFormat::Mp3)
+}
+
+pub fn open_audio(path: &Path) -> Result<Decoder<BufReader<File>>, String> {
+    open_decoder(path, supported_format(path)?)
+}
+
+fn supported_format(path: &Path) -> Result<AudioFormat, String> {
+    AudioFormat::from_path(path)
+        .ok_or_else(|| format!("Unsupported audio file: {}", path.display()))
+}
+
+fn open_decoder(path: &Path, format: AudioFormat) -> Result<Decoder<BufReader<File>>, String> {
+    let label = format.label();
+    let mut file =
+        File::open(path).map_err(|e| format!("Cannot open {label} '{}': {e}", path.display()))?;
+    let decode_error =
+        |reason: &str| format!("Cannot decode {label} '{}': {reason}", path.display());
+    catch_unwind(|| {
+        if !matches_extension(&mut file, format).map_err(|e| decode_error(&e.to_string()))? {
+            return Err(match format {
+                AudioFormat::Mp3 => decode_error(&DecoderError::UnrecognizedFormat.to_string()),
+                _ => decode_error("file contents do not match the extension"),
+            });
         }
-        decoder
-            .try_seek(Duration::ZERO)
-            .map_err(|e| decode_error(&e.to_string()))?;
-    }
-    Ok(decoder)
+        // The File conversion keeps the byte length available for duration and seeking.
+        let mut decoder = Decoder::try_from(file).map_err(|e| decode_error(&e.to_string()))?;
+        if decoder.current_span_len() == Some(0) {
+            if decoder.next().is_none() {
+                return Err(decode_error("no audio frames"));
+            }
+            decoder
+                .try_seek(Duration::ZERO)
+                .map_err(|e| decode_error(&e.to_string()))?;
+        }
+        if decoder.channels() == 0 || decoder.sample_rate() == 0 {
+            return Err(decode_error("invalid audio parameters"));
+        }
+        Ok(decoder)
+    })
+    .map_err(|_| decode_error(&format!("invalid {label} data")))?
+}
+
+fn matches_extension(file: &mut File, format: AudioFormat) -> Result<bool, DecoderError> {
+    let io_error = |e: io::Error| DecoderError::IoError(e.to_string());
+    let matched = match format {
+        AudioFormat::Mp3 => probe_mp3(file.try_clone().map_err(io_error)?)?,
+        AudioFormat::Flac | AudioFormat::Wav => {
+            let mut header = [0; 12];
+            match file.read_exact(&mut header) {
+                Ok(()) if format == AudioFormat::Flac => header.starts_with(b"fLaC"),
+                Ok(()) => header.starts_with(b"RIFF") && &header[8..] == b"WAVE",
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => false,
+                Err(e) => return Err(io_error(e)),
+            }
+        }
+    };
+    // The cloned file used by the probe shares the cursor with the original.
+    file.rewind().map_err(io_error)?;
+    Ok(matched)
+}
+
+fn probe_mp3(file: File) -> Result<bool, DecoderError> {
+    // Rodio probes ahead past junk and metadata. Check the same probe and track
+    // selection it uses, rather than treating an extension or hint as a constraint.
+    let source = MediaSourceStream::new(Box::new(file), Default::default());
+    let options = FormatOptions {
+        enable_gapless: true,
+        ..Default::default()
+    };
+    let probed = get_probe()
+        .format(&Hint::new(), source, &options, &Default::default())
+        .map_err(|e| match e {
+            ProbeError::IoError(e) => DecoderError::IoError(e.to_string()),
+            ProbeError::DecodeError(e) => DecoderError::DecodeError(e),
+            ProbeError::Unsupported(_) => DecoderError::UnrecognizedFormat,
+            ProbeError::LimitError(e) => DecoderError::LimitError(e),
+            ProbeError::ResetRequired => DecoderError::ResetRequired,
+            ProbeError::SeekError(_) => DecoderError::UnrecognizedFormat,
+        })?;
+    Ok(probed
+        .format
+        .tracks()
+        .iter()
+        .find(|track| track.codec_params.codec != CODEC_TYPE_NULL)
+        .is_some_and(|track| track.codec_params.codec == CODEC_TYPE_MP3))
 }
 
 pub struct Audio {
@@ -57,19 +141,35 @@ impl Track {
 
 struct PreparedTrack {
     path: PathBuf,
+    format: AudioFormat,
     decoder: Decoder<BufReader<File>>,
     duration: Option<Duration>,
 }
 
 impl PreparedTrack {
     fn open(path: &Path) -> Result<Self, String> {
-        let decoder = open_mp3(path)?;
+        let format = supported_format(path)?;
+        let decoder = open_decoder(path, format)?;
         let duration = decoder.total_duration();
         Ok(Self {
             path: path.to_owned(),
+            format,
             decoder,
             duration,
         })
+    }
+
+    fn seek(&mut self, position: Duration) -> Result<(), String> {
+        let error = |reason: &str| {
+            format!(
+                "Cannot seek {} '{}': {reason}",
+                self.format.label(),
+                self.path.display()
+            )
+        };
+        catch_unwind(AssertUnwindSafe(|| self.decoder.try_seek(position)))
+            .map_err(|_| error("invalid audio data"))?
+            .map_err(|e| error(&e.to_string()))
     }
 }
 
@@ -197,10 +297,7 @@ impl Audio {
         let start = prepared.duration.map_or(position, |end| position.min(end));
         let at_end = prepared.duration == Some(start);
         if !start.is_zero() && !at_end {
-            prepared
-                .decoder
-                .try_seek(start)
-                .map_err(|e| format!("Cannot seek MP3 '{}': {e}", path.display()))?;
+            prepared.seek(start)?;
         }
 
         if !at_end && self.output.is_none() {
@@ -271,6 +368,7 @@ impl Audio {
             path,
             decoder,
             duration,
+            ..
         } = prepared;
         let (sink, samples) = Sink::new();
         sink.set_volume(self.volume);
@@ -332,7 +430,7 @@ impl Audio {
     }
 
     pub fn seek(&mut self, position: Duration) -> Result<(), String> {
-        let track = self.track.as_ref().ok_or("No MP3 loaded")?;
+        let track = self.track.as_ref().ok_or("No audio loaded")?;
         self.load(&track.path.clone(), position, track.sink.is_paused())
     }
 

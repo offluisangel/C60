@@ -51,13 +51,118 @@ fn accepts_mp3_case_insensitively_and_rejects_invalid_or_misnamed_files() {
 }
 
 #[test]
+fn tagged_mp3_keeps_duration_and_seek_samples() {
+    use id3::{Tag, TagLike, Version};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("Tagged.MP3");
+    let mut tag = Tag::new();
+    tag.set_title("  existing title  ");
+    tag.set_artist("MP3 artist");
+    let mut bytes = Vec::new();
+    tag.write_to(&mut bytes, Version::Id3v24).unwrap();
+    bytes.extend(fs::read(fixture()).unwrap());
+    fs::write(&path, &bytes).unwrap();
+
+    let mut tagged = open_mp3(&path).unwrap();
+    let mut untagged = open_mp3(fixture()).unwrap();
+    let duration = tagged.total_duration();
+    assert_eq!(duration, untagged.total_duration());
+    let position = Duration::from_millis(119);
+    tagged.try_seek(position).unwrap();
+    untagged.try_seek(position).unwrap();
+    let samples: Vec<_> = tagged.take(1280).collect();
+    assert_eq!(samples.len(), 1280);
+    let fingerprint = samples.iter().fold(0_u64, |hash, sample| {
+        hash.wrapping_mul(131)
+            .wrapping_add(u64::from(sample.to_bits()))
+    });
+    eprintln!("MP3 snapshot: {duration:?} {fingerprint:016x}");
+    assert!(samples.into_iter().eq(untagged.take(1280)));
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn mp3_entry_point_rejects_flac_with_leading_padding() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("padded.mp3");
+    let mut bytes = vec![0; 16];
+    bytes.extend(include_bytes!("fixtures/audio-test.flac"));
+    fs::write(&path, &bytes).unwrap();
+    assert!(matches!(open_mp3(&path), Err(error) if error.starts_with("Cannot decode MP3")));
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn double_tagged_flac_does_not_pass_as_mp3() {
+    use id3::{Tag, TagLike, Version};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("double-tagged.mp3");
+    let mut tag = Tag::new();
+    tag.set_title("Album re-tagged twice");
+    let mut bytes = Vec::new();
+    tag.write_to(&mut bytes, Version::Id3v23).unwrap();
+    tag.write_to(&mut bytes, Version::Id3v24).unwrap();
+    bytes.extend(include_bytes!("fixtures/audio-test.flac"));
+    fs::write(&path, &bytes).unwrap();
+    assert!(matches!(open_mp3(&path), Err(error) if error.starts_with("Cannot decode MP3")));
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn plays_and_seeks_flac_and_wav_without_losing_playback_state() {
+    let root = tempfile::tempdir().unwrap();
+    for (name, bytes, other_name) in [
+        (
+            "tone.FlAc",
+            &include_bytes!("fixtures/audio-test.flac")[..],
+            "wrong.wav",
+        ),
+        (
+            "tone.WAV",
+            &include_bytes!("fixtures/audio-test.wav")[..],
+            "wrong.mp3",
+        ),
+    ] {
+        // Sink stops are polled by Rodio; don't carry an outgoing sink into the next case.
+        let (mut audio, mut output) = player();
+        let path = root.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        audio.load(&path, Duration::ZERO, true).unwrap();
+        assert_eq!(audio.duration(), Some(Duration::from_millis(400)));
+        audio.seek(START).unwrap();
+        assert_eq!(audio.position(), START);
+        assert!(audio.is_paused());
+        assert!(output.by_ref().take(960).all(|sample| sample == 0.0));
+        audio.play();
+        assert!(output.by_ref().take(2400).any(|sample| sample.abs() > 0.01));
+        assert!(!audio.finished());
+
+        let wrong = root.path().join(other_name);
+        fs::write(&wrong, bytes).unwrap();
+        for invalid in [wrong, root.path().join(name.replace("tone", "corrupt"))] {
+            if !invalid.exists() {
+                fs::write(&invalid, b"not audio").unwrap();
+            }
+            let position = audio.position();
+            assert!(audio.load(&invalid, Duration::ZERO, false).is_err());
+            assert_eq!(audio.duration(), Some(Duration::from_millis(400)));
+            assert_eq!(audio.position(), position);
+            assert!(!audio.is_paused());
+        }
+        audio.stop();
+    }
+}
+
+#[test]
 fn default_is_idle_and_invalid_loads_fail_before_output_is_needed() {
     let mut audio = Audio::default();
     assert_idle(&audio);
     audio.pause();
     audio.play();
     audio.stop();
-    assert_eq!(audio.seek(START), Err("No MP3 loaded".into()));
+    assert_eq!(audio.seek(START), Err("No audio loaded".into()));
 
     let missing = tempfile::tempdir().unwrap().path().join("missing.mp3");
     assert!(

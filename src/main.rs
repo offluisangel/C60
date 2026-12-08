@@ -19,8 +19,9 @@ mod transport_style;
 #[cfg(target_os = "linux")]
 use c60::mpris;
 use c60::{
-    audio::{Audio, CROSSFADE_DURATION, open_mp3},
+    audio::{Audio, CROSSFADE_DURATION, open_audio},
     backdrop::Backdrop,
+    is_mp3,
     library::{Library, Track},
     session::Session,
 };
@@ -549,6 +550,7 @@ impl Player {
             self.remember_current_for_shuffle();
         }
         let mut first_error = None;
+        let mut skipped_only_mp3 = true;
         for (skipped, index) in indices.enumerate() {
             let path = self.library.tracks()[index].path.clone();
             if self.start_next(&path, mode) {
@@ -559,16 +561,18 @@ impl Player {
                     self.session.queue.play_now(path);
                 }
                 if let Some(error) = first_error {
+                    let kind = if skipped_only_mp3 { "MP3" } else { "audio" };
                     self.status = Some(format!(
-                        "Skipped {skipped} unreadable MP3 file(s).\n{error}"
+                        "Skipped {skipped} unreadable {kind} file(s).\n{error}"
                     ));
                 }
                 self.remember_current_for_shuffle();
                 return true;
             }
-            if mode == AdvanceMode::Crossfade || open_mp3(&path).is_ok() {
+            if mode == AdvanceMode::Crossfade || open_audio(&path).is_ok() {
                 return false;
             }
+            skipped_only_mp3 &= is_mp3(&path);
             if let Some(shuffle) = &mut self.shuffle {
                 shuffle.seen.insert(path);
             }
@@ -695,7 +699,9 @@ impl Player {
                         );
                     });
                 });
-                ui.label(egui::RichText::new("A local MP3 player.").color(MUTED));
+                ui.label(
+                    egui::RichText::new("A local player for MP3, FLAC, and WAV.").color(MUTED),
+                );
                 ui.separator();
                 if ui
                     .add_enabled(
@@ -1048,9 +1054,9 @@ impl Player {
             ui.label(if self.session.folders.is_empty() {
                 "Add a folder to search your collection."
             } else if self.query.is_empty() {
-                "No MP3s in the library yet."
+                "No supported audio files in the library yet."
             } else {
-                "No matching MP3s."
+                "No matching tracks."
             });
         }
         ui.add_space(8.0);
@@ -2954,7 +2960,7 @@ mod tests {
         );
         assert_eq!(title.galley.job.sections[0].format.color, TEXT_PRIMARY);
         let version = label(concat!("Version ", env!("CARGO_PKG_VERSION")));
-        let description = label("A local MP3 player.");
+        let description = label("A local player for MP3, FLAC, and WAV.");
         for muted in [version, description] {
             assert_eq!(muted.galley.job.sections[0].format.color, MUTED);
         }
@@ -3842,12 +3848,51 @@ mod tests {
     }
 
     #[test]
+    fn queue_advances_through_mp3_flac_and_wav_and_reports_corrupt_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let mp3 = copied_track(dir.path(), "first.mp3");
+        let flac = dir.path().join("next.flac");
+        let corrupt = dir.path().join("corrupt.wav");
+        let wav = dir.path().join("last.wav");
+        std::fs::write(&flac, include_bytes!("../tests/fixtures/audio-test.flac")).unwrap();
+        std::fs::write(&corrupt, b"invalid WAV contents").unwrap();
+        std::fs::write(&wav, include_bytes!("../tests/fixtures/audio-test.wav")).unwrap();
+
+        let ctx = view_context();
+        let (mixer, mut output) = rodio::mixer::mixer(1, CROSSFADE_RATE as u32);
+        let mut player = Player::new(None, None);
+        player.audio = Audio::with_mixer(mixer);
+        toggle_crossfade(&mut player, &ctx, false);
+        player.open(mp3);
+        for path in [&flac, &wav, &corrupt] {
+            player.session.queue.enqueue(path.clone());
+        }
+        finish_track(&mut player, &ctx, &mut output);
+        assert_eq!(player.session.queue.current(), Some(flac.as_path()));
+        assert!(player.loaded && !player.audio.finished());
+        assert!(player.status.is_none());
+        finish_track(&mut player, &ctx, &mut output);
+        assert_eq!(player.session.queue.current(), Some(wav.as_path()));
+        assert!(player.loaded && !player.audio.finished());
+        let before = player.session.queue.clone();
+        assert_eq!(before.upcoming().front(), Some(&corrupt));
+        finish_track(&mut player, &ctx, &mut output);
+        assert_eq!(player.session.queue, before);
+        assert!(
+            player
+                .status
+                .as_deref()
+                .is_some_and(|status| status.contains("corrupt.wav"))
+        );
+    }
+
+    #[test]
     fn crossfade_does_not_skip_an_unreadable_next_track_before_eos() {
         let dir = tempfile::tempdir().unwrap();
         let [a, c] = ["a.mp3", "c.mp3"].map(|name| copied_track(dir.path(), name));
         let b = dir.path().join("b.mp3");
         std::fs::write(&b, b"invalid MP3 contents").unwrap();
-        let error = open_mp3(&b).err().unwrap();
+        let error = c60::audio::open_mp3(&b).err().unwrap();
         let ctx = view_context();
         let (mixer, mut output) = rodio::mixer::mixer(1, CROSSFADE_RATE as u32);
         let mut player = Player::new(None, None);
@@ -3872,6 +3917,35 @@ mod tests {
             Some(format!("Skipped 1 unreadable MP3 file(s).\nb.mp3: {error}"))
         );
         assert!(player.loaded && !player.audio.finished());
+    }
+
+    #[test]
+    fn library_skips_unreadable_tracks_in_mixed_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad_mp3 = dir.path().join("a.mp3");
+        let bad_flac = dir.path().join("b.flac");
+        let wav = dir.path().join("c.wav");
+        std::fs::write(&bad_mp3, b"invalid MP3 contents").unwrap();
+        std::fs::write(&bad_flac, b"invalid FLAC contents").unwrap();
+        std::fs::write(&wav, include_bytes!("../tests/fixtures/audio-test.wav")).unwrap();
+        let error = c60::audio::open_mp3(&bad_mp3).err().unwrap();
+
+        let ctx = view_context();
+        let (mixer, _output) = rodio::mixer::mixer(1, CROSSFADE_RATE as u32);
+        let mut player = Player::new(None, None);
+        player.audio = Audio::with_mixer(mixer);
+        index_mode_test_library(&mut player, &ctx, dir.path());
+        click_button(&mut player, &ctx, "Next");
+
+        assert_eq!(player.session.queue.current(), Some(wav.as_path()));
+        assert!(player.session.queue.upcoming().is_empty());
+        assert!(player.loaded && !player.audio.finished());
+        assert_eq!(
+            player.status,
+            Some(format!(
+                "Skipped 2 unreadable audio file(s).\na.mp3: {error}"
+            ))
+        );
     }
 
     fn assert_repeat_state(player: &mut Player, ctx: &Context, armed: bool) {
@@ -4194,7 +4268,7 @@ mod tests {
         let before = player.session.queue.clone();
         click_button(&mut player, &ctx, "Repeat");
         std::fs::write(&track, b"invalid MP3 contents").unwrap();
-        let error = open_mp3(&track).err().unwrap();
+        let error = c60::audio::open_mp3(&track).err().unwrap();
         finish_track(&mut player, &ctx, &mut output);
         assert_eq!(player.session.queue, before);
         assert_eq!(player.status, Some(format!("standalone.mp3: {error}")));

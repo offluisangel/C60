@@ -9,12 +9,16 @@ use std::{
     },
 };
 
+use c60::{
+    AudioFormat,
+    metadata::{MAX_TAG_SIZE, read_container_tags},
+};
 use eframe::egui::{self, ColorImage, Context, TextureHandle, TextureOptions, Ui};
 use id3::frame::PictureType;
 use image::{ImageFormat, ImageReader, imageops::FilterType};
+use lofty::{file::TaggedFileExt, picture::PictureType as ContainerPictureType};
 
 pub const ICON: &[u8] = include_bytes!("../assets/icono.png");
-const MAX_TAG_SIZE: usize = 12 * 1024 * 1024;
 const COVER_SIZE: u32 = 256;
 const COVER_FADE_TIME: f64 = 0.180;
 
@@ -23,6 +27,23 @@ fn read_cover(path: &Path) -> Option<ColorImage> {
 }
 
 fn read_cover_at_size(path: &Path, output_size: u32) -> Option<ColorImage> {
+    match AudioFormat::from_path(path)? {
+        AudioFormat::Mp3 => read_mp3_cover(path, output_size),
+        AudioFormat::Flac | AudioFormat::Wav => {
+            let file = read_container_tags(path, true)?;
+            let pictures = || file.tags().iter().flat_map(|tag| tag.pictures());
+            let front = |picture: &&lofty::picture::Picture| {
+                picture.pic_type() == ContainerPictureType::CoverFront
+            };
+            pictures()
+                .filter(front)
+                .chain(pictures().filter(|picture| !front(picture)))
+                .find_map(|picture| decode_at_size(picture.data(), output_size))
+        }
+    }
+}
+
+fn read_mp3_cover(path: &Path, output_size: u32) -> Option<ColorImage> {
     if !path.metadata().ok()?.is_file() {
         return None;
     }
@@ -96,7 +117,7 @@ impl Worker {
         let (requests, pending) = mpsc::channel::<(Revision, PathBuf)>();
         let (deliver, results) = mpsc::channel();
         std::thread::Builder::new()
-            .name("mp3-cover-reader".into())
+            .name("audio-cover-reader".into())
             .spawn(move || {
                 while let Ok(first) = pending.recv() {
                     // Skip selections that changed while the previous decode was in progress.
@@ -286,7 +307,7 @@ impl ThumbnailWorker {
         let (requests, pending) = mpsc::sync_channel::<PathBuf>(1);
         let (deliver, results) = mpsc::sync_channel(1);
         std::thread::Builder::new()
-            .name("mp3-thumbnail-reader".into())
+            .name("audio-thumbnail-reader".into())
             .spawn(move || {
                 while let Ok(path) = pending.recv() {
                     let pixels = read_cover_at_size(&path, THUMBNAIL_SIZE);
@@ -407,6 +428,27 @@ mod tests {
             picture_type: kind,
             description: String::new(),
             data: bytes.into_inner(),
+        }
+    }
+
+    #[test]
+    fn reads_native_flac_and_embedded_wav_covers() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            (
+                "cover.flac",
+                &include_bytes!("../tests/fixtures/audio-test.flac")[..],
+            ),
+            (
+                "cover.wav",
+                &include_bytes!("../tests/fixtures/audio-test.wav")[..],
+            ),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let image = read_cover(&path).unwrap_or_else(|| panic!("missing cover in {name}"));
+            assert_eq!(image.size, [256, 256]);
+            assert!(image.pixels[0].r() > 220 && image.pixels[0].g() < 20);
         }
     }
 

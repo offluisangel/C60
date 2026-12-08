@@ -1,5 +1,6 @@
-use crate::is_mp3;
+use crate::{AudioFormat, metadata::read_container_tags};
 use id3::TagLike;
+use lofty::{file::TaggedFileExt, tag::ItemKey};
 use notify::{
     Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
     event::{AccessKind, AccessMode, CreateKind, ModifyKind, RemoveKind},
@@ -59,7 +60,7 @@ impl Library {
         let (worker_commands, worker_latest, worker_snapshot) =
             (commands.clone(), latest.clone(), snapshot.clone());
         if let Err(error) = thread::Builder::new()
-            .name("mp3-library".into())
+            .name("audio-library".into())
             .spawn(move || {
                 index(
                     folders,
@@ -244,8 +245,10 @@ fn scan(roots: &[PathBuf], watch_warnings: &[String]) -> Snapshot {
         let mut warned = false;
         for entry in WalkDir::new(root).min_depth(1).follow_links(false) {
             match entry {
-                Ok(entry) if entry.file_type().is_file() && is_mp3(entry.path()) => {
-                    tracks.push(read_track(entry.into_path()));
+                Ok(entry) if entry.file_type().is_file() => {
+                    if let Some(format) = AudioFormat::from_path(entry.path()) {
+                        tracks.push(read_track(entry.into_path(), format));
+                    }
                 }
                 Err(error) if !warned => {
                     warnings.push(format!("Cannot scan {}: {error}", root.display()));
@@ -263,20 +266,46 @@ fn scan(roots: &[PathBuf], watch_warnings: &[String]) -> Snapshot {
     }
 }
 
-fn read_track(path: PathBuf) -> Track {
-    let tag = id3::v1v2::read_from_path(&path).unwrap_or_default();
-    let title = match tag.title().map(str::trim) {
-        Some(title) if !title.is_empty() => title.to_owned(),
-        _ => path
-            .file_stem()
+fn read_track(path: PathBuf, format: AudioFormat) -> Track {
+    let (title, artist, album) = if format == AudioFormat::Mp3 {
+        let tag = id3::v1v2::read_from_path(&path).unwrap_or_default();
+        (
+            tag.title().unwrap_or_default().trim().to_owned(),
+            tag.artist().unwrap_or_default().to_owned(),
+            tag.album().unwrap_or_default().to_owned(),
+        )
+    } else if let Some(file) = read_container_tags(&path, false) {
+        // A WAV may have a primary ID3 tag for cover art and separate RIFF INFO text.
+        let field = |key| {
+            file.primary_tag()
+                .into_iter()
+                .chain(file.tags())
+                .flat_map(|tag| tag.get_strings(key))
+                .map(str::trim)
+                .find(|value| !value.is_empty())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        (
+            field(ItemKey::TrackTitle),
+            field(ItemKey::TrackArtist),
+            field(ItemKey::AlbumTitle),
+        )
+    } else {
+        Default::default()
+    };
+    let title = if title.is_empty() {
+        path.file_stem()
             .unwrap_or(path.as_os_str())
             .to_string_lossy()
-            .into_owned(),
+            .into_owned()
+    } else {
+        title
     };
     Track {
         path,
         title,
-        artist: tag.artist().unwrap_or_default().to_owned(),
-        album: tag.album().unwrap_or_default().to_owned(),
+        artist,
+        album,
     }
 }
