@@ -751,16 +751,40 @@ impl Player {
         let Some(trigger) = self.clear_library_confirmation else {
             return;
         };
-        let dialog = egui::Modal::new(egui::Id::new("clear-library")).show(ctx, |ui| {
-            ui.heading("Clear the library?");
-            ui.label(format!("Imported folders will be removed from {APP_NAME}."));
-            ui.label("Your files, queue, and current track will stay as they are.");
-            ui.horizontal(|ui| {
-                let cancel = ui.button("Cancel");
-                (cancel.clicked(), ui.button("Clear library").clicked())
-            })
-            .inner
-        });
+        let frame = egui::Frame::new()
+            .fill(CONTROL_SURFACE)
+            .corner_radius(7)
+            .inner_margin(18);
+        let dialog = egui::Modal::new(egui::Id::new("clear-library"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(288.0);
+                warm_style(ui);
+                warm_button_style(ui);
+                let visuals = ui.visuals_mut();
+                visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, TEXT_PRIMARY);
+                visuals.widgets.active.expansion = 0.0;
+                let spacing = ui.spacing_mut();
+                spacing.item_spacing = egui::vec2(8.0, 7.0);
+                spacing.interact_size.y = 26.0;
+                spacing.button_padding = egui::vec2(10.0, 4.0);
+
+                ui.heading(egui::RichText::new("Clear the library?").color(TEXT_PRIMARY));
+                ui.label(format!("Imported folders will be removed from {APP_NAME}."));
+                ui.label(
+                    egui::RichText::new(
+                        "Your files, queue, and current track will stay as they are.",
+                    )
+                    .color(MUTED),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let cancel = ui.add(Button::new("Cancel").corner_radius(5));
+                    let clear = ui.add(Button::new("Clear library").corner_radius(5));
+                    (cancel.clicked(), clear.clicked())
+                })
+                .inner
+            });
         let (cancel, clear) = dialog.inner;
         if clear {
             self.session.folders.clear();
@@ -2983,6 +3007,52 @@ mod tests {
             rects().any(|rect| rect.rect.contains(close) && rect.stroke.color == TEXT_PRIMARY),
             "focused Close has a warm outline"
         );
+    }
+
+    #[test]
+    fn clear_library_confirmation_uses_the_apps_warm_dialog_style() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut player = Player::new(None, None);
+        player.session.folders.push(folder.path().to_owned());
+        let ctx = view_context();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        click_button(&mut player, &ctx, "Options");
+        click_button(&mut player, &ctx, "Clear library…");
+        let output = player_frame(&mut player, &ctx, egui::RawInput::default());
+        let text = painted_text(&output);
+        let label = |name: &str| {
+            text.iter()
+                .copied()
+                .find(|text| text.galley.text() == name)
+                .unwrap_or_else(|| panic!("missing dialog label: {name}"))
+        };
+        let title = label("Clear the library?");
+        let note = label("Your files, queue, and current track will stay as they are.");
+        let [cancel, clear] =
+            ["Cancel", "Clear library"].map(|name| label(name).visual_bounding_rect().center());
+        assert!(cancel.x < clear.x);
+        let rects = || {
+            output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) => Some(rect),
+                _ => None,
+            })
+        };
+        let panel = rects()
+            .find(|rect| {
+                rect.rect.contains(cancel)
+                    && rect.rect.contains(clear)
+                    && rect.fill == CONTROL_SURFACE
+                    && rect.corner_radius.nw == 7
+            })
+            .expect("opaque warm confirmation panel");
+        assert!(panel.rect.contains(title.pos));
+        assert_eq!(title.galley.job.sections[0].format.color, TEXT_PRIMARY);
+        assert_eq!(note.galley.job.sections[0].format.color, MUTED);
+        for action in [cancel, clear] {
+            assert!(rects().any(|rect| rect.rect.contains(action)
+                && rect.fill == egui::Color32::from_rgb(83, 57, 48)
+                && rect.corner_radius.nw == 5));
+        }
     }
 
     #[test]
