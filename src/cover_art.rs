@@ -9,12 +9,16 @@ use std::{
     },
 };
 
+use c60::{
+    AudioFormat,
+    metadata::{MAX_TAG_SIZE, read_container_tags},
+};
 use eframe::egui::{self, ColorImage, Context, TextureHandle, TextureOptions, Ui};
 use id3::frame::PictureType;
 use image::{ImageFormat, ImageReader, imageops::FilterType};
+use lofty::{file::TaggedFileExt, picture::PictureType as ContainerPictureType};
 
 pub const ICON: &[u8] = include_bytes!("../assets/icono.png");
-const MAX_TAG_SIZE: usize = 12 * 1024 * 1024;
 const COVER_SIZE: u32 = 256;
 const COVER_FADE_TIME: f64 = 0.180;
 
@@ -23,6 +27,23 @@ fn read_cover(path: &Path) -> Option<ColorImage> {
 }
 
 fn read_cover_at_size(path: &Path, output_size: u32) -> Option<ColorImage> {
+    match AudioFormat::from_path(path)? {
+        AudioFormat::Mp3 => read_mp3_cover(path, output_size),
+        AudioFormat::Flac | AudioFormat::Wav => {
+            let file = read_container_tags(path, true)?;
+            let pictures = || file.tags().iter().flat_map(|tag| tag.pictures());
+            let front = |picture: &&lofty::picture::Picture| {
+                picture.pic_type() == ContainerPictureType::CoverFront
+            };
+            pictures()
+                .filter(front)
+                .chain(pictures().filter(|picture| !front(picture)))
+                .find_map(|picture| decode_at_size(picture.data(), output_size))
+        }
+    }
+}
+
+fn read_mp3_cover(path: &Path, output_size: u32) -> Option<ColorImage> {
     if !path.metadata().ok()?.is_file() {
         return None;
     }
@@ -96,10 +117,9 @@ impl Worker {
         let (requests, pending) = mpsc::channel::<(Revision, PathBuf)>();
         let (deliver, results) = mpsc::channel();
         std::thread::Builder::new()
-            .name("mp3-cover-reader".into())
+            .name("audio-cover-reader".into())
             .spawn(move || {
                 while let Ok(first) = pending.recv() {
-                    // Skip selections that changed while the previous decode was in progress.
                     let (revision, path) = pending.try_iter().last().unwrap_or(first);
                     if deliver.send((revision, read_cover(&path))).is_err() {
                         break;
@@ -167,8 +187,6 @@ impl Artwork {
         self.cover = image.map(Arc::new);
         self.fade = None;
         if ctx.style().animation_time > 0.0 {
-            // Retarget from the pixels actually painted, not the previous
-            // destination: an interrupted blend must not jump to either cover.
             let from = self.shown.as_ref().map(|(pixels, _)| pixels.clone());
             let to = self.cover.clone();
             self.fade = Some(CoverFade {
@@ -286,7 +304,7 @@ impl ThumbnailWorker {
         let (requests, pending) = mpsc::sync_channel::<PathBuf>(1);
         let (deliver, results) = mpsc::sync_channel(1);
         std::thread::Builder::new()
-            .name("mp3-thumbnail-reader".into())
+            .name("audio-thumbnail-reader".into())
             .spawn(move || {
                 while let Ok(path) = pending.recv() {
                     let pixels = read_cover_at_size(&path, THUMBNAIL_SIZE);
@@ -305,7 +323,6 @@ impl ThumbnailWorker {
 pub struct Thumbnails {
     worker: Option<ThumbnailWorker>,
     pending: bool,
-    // Oldest insertion first. Failed decodes share the same capacity as textures.
     cache: VecDeque<(PathBuf, Option<TextureHandle>)>,
     icon: Option<TextureHandle>,
 }
@@ -407,6 +424,27 @@ mod tests {
             picture_type: kind,
             description: String::new(),
             data: bytes.into_inner(),
+        }
+    }
+
+    #[test]
+    fn reads_native_flac_and_embedded_wav_covers() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            (
+                "cover.flac",
+                &include_bytes!("../tests/fixtures/audio-test.flac")[..],
+            ),
+            (
+                "cover.wav",
+                &include_bytes!("../tests/fixtures/audio-test.wav")[..],
+            ),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let image = read_cover(&path).unwrap_or_else(|| panic!("missing cover in {name}"));
+            assert_eq!(image.size, [256, 256]);
+            assert!(image.pixels[0].r() > 220 && image.pixels[0].g() < 20);
         }
     }
 
@@ -562,8 +600,6 @@ mod tests {
             assert!(images.next().is_none());
             let bounds = mesh.calc_bounds();
             let pixels = &self.textures[&mesh.texture_id];
-            // Sample away from the rounded/antialiased edges: once outside the
-            // inset logo footprint, and once where the logo has a solid mark.
             let samples = [egui::vec2(0.12, 0.5), egui::vec2(0.5, 0.35)].map(|uv| {
                 let point = rect.min + uv * rect.size();
                 if bounds.contains(point) {
@@ -605,7 +641,7 @@ mod tests {
             let (revision, _) = ui.select(track, 0.0);
             ui.resolve(revision, Some(Color32::RED));
             assert_eq!(ui.draw(Some(track), 0.01), [Color32::RED; 2]);
-            ui.motion(0.5); // Positive enables the dedicated 180 ms duration.
+            ui.motion(0.5);
             ui
         }
     }

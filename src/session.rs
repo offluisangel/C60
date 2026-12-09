@@ -59,7 +59,6 @@ impl Queue {
         self.current()
     }
 
-    /// Goes back through playback history without changing the explicit queue.
     pub fn previous_track(&mut self) -> Option<&Path> {
         self.current = Some(self.previous.pop()?);
         self.current()
@@ -112,7 +111,6 @@ mod path_format {
 
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    // Keep existing JSON strings for UTF-8 paths. Raw units carry a platform tag.
     #[derive(Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     enum RawPath<B> {

@@ -303,7 +303,6 @@ impl QueueRows {
                 )
             });
             if up || down {
-                // Keep egui's spatial arrow navigation from moving focus off the handle.
                 ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
             }
             let to = match (up, down) {
@@ -342,7 +341,6 @@ impl QueueRows {
         } else if keyboard_allowed
             && (focused_row.is_some() || ui.memory(|memory| memory.has_focus(queue_tab)))
         {
-            // Page keys belong to the active Queue tab or a row control.
             let (up, down) = ui.input_mut(|input| {
                 (
                     input.consume_key(Modifiers::NONE, Key::PageUp),

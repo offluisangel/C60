@@ -19,8 +19,9 @@ mod transport_style;
 #[cfg(target_os = "linux")]
 use c60::mpris;
 use c60::{
-    audio::{Audio, CROSSFADE_DURATION, open_mp3},
+    audio::{Audio, CROSSFADE_DURATION, open_audio},
     backdrop::Backdrop,
+    is_mp3,
     library::{Library, Track},
     session::Session,
 };
@@ -323,8 +324,6 @@ impl Player {
             }
             Ok(false) => false,
             Err(_) => {
-                // Don't reopen a bad candidate on every frame. Let the usual
-                // end-of-track path handle unreadable tracks and report errors.
                 self.failed_crossfade = Some(path.to_path_buf());
                 false
             }
@@ -549,6 +548,7 @@ impl Player {
             self.remember_current_for_shuffle();
         }
         let mut first_error = None;
+        let mut skipped_only_mp3 = true;
         for (skipped, index) in indices.enumerate() {
             let path = self.library.tracks()[index].path.clone();
             if self.start_next(&path, mode) {
@@ -559,16 +559,18 @@ impl Player {
                     self.session.queue.play_now(path);
                 }
                 if let Some(error) = first_error {
+                    let kind = if skipped_only_mp3 { "MP3" } else { "audio" };
                     self.status = Some(format!(
-                        "Skipped {skipped} unreadable MP3 file(s).\n{error}"
+                        "Skipped {skipped} unreadable {kind} file(s).\n{error}"
                     ));
                 }
                 self.remember_current_for_shuffle();
                 return true;
             }
-            if mode == AdvanceMode::Crossfade || open_mp3(&path).is_ok() {
+            if mode == AdvanceMode::Crossfade || open_audio(&path).is_ok() {
                 return false;
             }
+            skipped_only_mp3 &= is_mp3(&path);
             if let Some(shuffle) = &mut self.shuffle {
                 shuffle.seen.insert(path);
             }
@@ -619,7 +621,6 @@ impl Player {
     fn options_menu(&mut self, ui: &mut egui::Ui) {
         let button = transport_style::button(ui, Icon::Options, 28.0, true);
         if self.about == AboutDialog::ReturningFocus {
-            // egui keeps the previous modal's input barrier for one more pass.
             if ui.memory(|memory| memory.allows_interaction(ui.layer_id())) {
                 button.request_focus();
                 self.about = AboutDialog::Closed;
@@ -695,7 +696,9 @@ impl Player {
                         );
                     });
                 });
-                ui.label(egui::RichText::new("A local MP3 player.").color(MUTED));
+                ui.label(
+                    egui::RichText::new("A local player for MP3, FLAC, and WAV.").color(MUTED),
+                );
                 ui.separator();
                 if ui
                     .add_enabled(
@@ -706,7 +709,6 @@ impl Player {
                 {
                     self.updates.start(ui.ctx());
                 }
-                // Reserve room so a result arriving mid-click cannot move Close.
                 let result_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
                 ui.allocate_ui_with_layout(
                     egui::vec2(WIDTH, result_height),
@@ -751,16 +753,40 @@ impl Player {
         let Some(trigger) = self.clear_library_confirmation else {
             return;
         };
-        let dialog = egui::Modal::new(egui::Id::new("clear-library")).show(ctx, |ui| {
-            ui.heading("Clear the library?");
-            ui.label(format!("Imported folders will be removed from {APP_NAME}."));
-            ui.label("Your files, queue, and current track will stay as they are.");
-            ui.horizontal(|ui| {
-                let cancel = ui.button("Cancel");
-                (cancel.clicked(), ui.button("Clear library").clicked())
-            })
-            .inner
-        });
+        let frame = egui::Frame::new()
+            .fill(CONTROL_SURFACE)
+            .corner_radius(7)
+            .inner_margin(18);
+        let dialog = egui::Modal::new(egui::Id::new("clear-library"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(288.0);
+                warm_style(ui);
+                warm_button_style(ui);
+                let visuals = ui.visuals_mut();
+                visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, TEXT_PRIMARY);
+                visuals.widgets.active.expansion = 0.0;
+                let spacing = ui.spacing_mut();
+                spacing.item_spacing = egui::vec2(8.0, 7.0);
+                spacing.interact_size.y = 26.0;
+                spacing.button_padding = egui::vec2(10.0, 4.0);
+
+                ui.heading(egui::RichText::new("Clear the library?").color(TEXT_PRIMARY));
+                ui.label(format!("Imported folders will be removed from {APP_NAME}."));
+                ui.label(
+                    egui::RichText::new(
+                        "Your files, queue, and current track will stay as they are.",
+                    )
+                    .color(MUTED),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let cancel = ui.add(Button::new("Cancel").corner_radius(5));
+                    let clear = ui.add(Button::new("Clear library").corner_radius(5));
+                    (cancel.clicked(), clear.clicked())
+                })
+                .inner
+            });
         let (cancel, clear) = dialog.inner;
         if clear {
             self.session.folders.clear();
@@ -1048,9 +1074,9 @@ impl Player {
             ui.label(if self.session.folders.is_empty() {
                 "Add a folder to search your collection."
             } else if self.query.is_empty() {
-                "No MP3s in the library yet."
+                "No supported audio files in the library yet."
             } else {
-                "No matching MP3s."
+                "No matching tracks."
             });
         }
         ui.add_space(8.0);
@@ -1465,8 +1491,6 @@ fn thumbnail_rows(
     spacing: f32,
     clip: egui::Rangef,
 ) -> impl Iterator<Item = usize> {
-    // show_rows includes an extra row below the viewport for painting/scrolling.
-    // Thumbnails only need rows that actually intersect the painted area.
     rows.enumerate().filter_map(move |(offset, index)| {
         let row_top = top + offset as f32 * (row_height + spacing);
         (row_top < clip.max && row_top + row_height > clip.min).then_some(index)
@@ -1699,7 +1723,6 @@ mod tests {
             assert_eq!(label.galley.elided, elided, "elision of {target}");
             let position = label.visual_bounding_rect().center();
 
-            // Move once, then hold the pointer still past the delay and popup sizing pass.
             let mut max_extra_labels = 0;
             for tick in 1..=12 {
                 let hovered = player_frame(
@@ -2486,7 +2509,6 @@ mod tests {
             view.player.session.queue.current(),
             Some(Path::new("current.mp3"))
         );
-        // Remove still targets only the visible occurrence after a reorder.
         let buttons = queue_controls(&after, "Remove from queue");
         let first = buttons[0].rect.center();
         let other = buttons[2].rect.center();
@@ -2954,7 +2976,7 @@ mod tests {
         );
         assert_eq!(title.galley.job.sections[0].format.color, TEXT_PRIMARY);
         let version = label(concat!("Version ", env!("CARGO_PKG_VERSION")));
-        let description = label("A local MP3 player.");
+        let description = label("A local player for MP3, FLAC, and WAV.");
         for muted in [version, description] {
             assert_eq!(muted.galley.job.sections[0].format.color, MUTED);
         }
@@ -2983,6 +3005,52 @@ mod tests {
             rects().any(|rect| rect.rect.contains(close) && rect.stroke.color == TEXT_PRIMARY),
             "focused Close has a warm outline"
         );
+    }
+
+    #[test]
+    fn clear_library_confirmation_uses_the_apps_warm_dialog_style() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut player = Player::new(None, None);
+        player.session.folders.push(folder.path().to_owned());
+        let ctx = view_context();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        click_button(&mut player, &ctx, "Options");
+        click_button(&mut player, &ctx, "Clear library…");
+        let output = player_frame(&mut player, &ctx, egui::RawInput::default());
+        let text = painted_text(&output);
+        let label = |name: &str| {
+            text.iter()
+                .copied()
+                .find(|text| text.galley.text() == name)
+                .unwrap_or_else(|| panic!("missing dialog label: {name}"))
+        };
+        let title = label("Clear the library?");
+        let note = label("Your files, queue, and current track will stay as they are.");
+        let [cancel, clear] =
+            ["Cancel", "Clear library"].map(|name| label(name).visual_bounding_rect().center());
+        assert!(cancel.x < clear.x);
+        let rects = || {
+            output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) => Some(rect),
+                _ => None,
+            })
+        };
+        let panel = rects()
+            .find(|rect| {
+                rect.rect.contains(cancel)
+                    && rect.rect.contains(clear)
+                    && rect.fill == CONTROL_SURFACE
+                    && rect.corner_radius.nw == 7
+            })
+            .expect("opaque warm confirmation panel");
+        assert!(panel.rect.contains(title.pos));
+        assert_eq!(title.galley.job.sections[0].format.color, TEXT_PRIMARY);
+        assert_eq!(note.galley.job.sections[0].format.color, MUTED);
+        for action in [cancel, clear] {
+            assert!(rects().any(|rect| rect.rect.contains(action)
+                && rect.fill == egui::Color32::from_rgb(83, 57, 48)
+                && rect.corner_radius.nw == 5));
+        }
     }
 
     #[test]
@@ -3260,7 +3328,6 @@ mod tests {
         let close = frame(&mut player, &ctx, egui::RawInput::default())["Close"];
         click_button(&mut player, &ctx, "Check for updates");
         wait_for_update_check(&mut player, &ctx);
-        // The release notice must not displace the existing Close target.
         assert_eq!(
             frame(&mut player, &ctx, egui::RawInput::default())["Close"],
             close
@@ -3458,7 +3525,6 @@ mod tests {
     }
 
     const CROSSFADE_RATE: usize = 48_000;
-    // The fixture lasts about 400 ms; a short-to-short fade can start after half.
     const CROSSFADE_READY: usize = CROSSFADE_RATE / 4 + 55;
 
     fn crossfade_checkbox(
@@ -3468,7 +3534,6 @@ mod tests {
     ) -> egui::accesskit::NodeId {
         use egui::accesskit::{Action, Role, Toggled};
 
-        // Let the popup settle after its initial sizing frame.
         player_frame(player, ctx, egui::RawInput::default());
         let output = player_frame(player, ctx, egui::RawInput::default());
         let update = output.platform_output.accesskit_update.unwrap();
@@ -3700,7 +3765,6 @@ mod tests {
         let library = tempfile::tempdir().unwrap();
         let queued = tempfile::tempdir().unwrap();
         let a = copied_track(library.path(), "a.mp3");
-        // This longer library candidate would be ready before the short queue head.
         let longer = library.path().join("b.mp3");
         let bytes = include_bytes!("../tests/fixtures/audio-test.mp3");
         std::fs::write(&longer, bytes[192..].repeat(4)).unwrap();
@@ -3718,8 +3782,6 @@ mod tests {
         let before = player.session.queue.clone();
         player.status = Some("keep until a track starts".into());
 
-        // Compare the output while the UI toggles the setting to a mixer with
-        // the same real overlap and no UI actions.
         let (reference_mixer, mut reference_output) = rodio::mixer::mixer(1, CROSSFADE_RATE as u32);
         let mut reference = Audio::with_mixer(reference_mixer);
         reference.load(&a, Duration::ZERO, false).unwrap();
@@ -3842,12 +3904,51 @@ mod tests {
     }
 
     #[test]
+    fn queue_advances_through_mp3_flac_and_wav_and_reports_corrupt_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let mp3 = copied_track(dir.path(), "first.mp3");
+        let flac = dir.path().join("next.flac");
+        let corrupt = dir.path().join("corrupt.wav");
+        let wav = dir.path().join("last.wav");
+        std::fs::write(&flac, include_bytes!("../tests/fixtures/audio-test.flac")).unwrap();
+        std::fs::write(&corrupt, b"invalid WAV contents").unwrap();
+        std::fs::write(&wav, include_bytes!("../tests/fixtures/audio-test.wav")).unwrap();
+
+        let ctx = view_context();
+        let (mixer, mut output) = rodio::mixer::mixer(1, CROSSFADE_RATE as u32);
+        let mut player = Player::new(None, None);
+        player.audio = Audio::with_mixer(mixer);
+        toggle_crossfade(&mut player, &ctx, false);
+        player.open(mp3);
+        for path in [&flac, &wav, &corrupt] {
+            player.session.queue.enqueue(path.clone());
+        }
+        finish_track(&mut player, &ctx, &mut output);
+        assert_eq!(player.session.queue.current(), Some(flac.as_path()));
+        assert!(player.loaded && !player.audio.finished());
+        assert!(player.status.is_none());
+        finish_track(&mut player, &ctx, &mut output);
+        assert_eq!(player.session.queue.current(), Some(wav.as_path()));
+        assert!(player.loaded && !player.audio.finished());
+        let before = player.session.queue.clone();
+        assert_eq!(before.upcoming().front(), Some(&corrupt));
+        finish_track(&mut player, &ctx, &mut output);
+        assert_eq!(player.session.queue, before);
+        assert!(
+            player
+                .status
+                .as_deref()
+                .is_some_and(|status| status.contains("corrupt.wav"))
+        );
+    }
+
+    #[test]
     fn crossfade_does_not_skip_an_unreadable_next_track_before_eos() {
         let dir = tempfile::tempdir().unwrap();
         let [a, c] = ["a.mp3", "c.mp3"].map(|name| copied_track(dir.path(), name));
         let b = dir.path().join("b.mp3");
         std::fs::write(&b, b"invalid MP3 contents").unwrap();
-        let error = open_mp3(&b).err().unwrap();
+        let error = c60::audio::open_mp3(&b).err().unwrap();
         let ctx = view_context();
         let (mixer, mut output) = rodio::mixer::mixer(1, CROSSFADE_RATE as u32);
         let mut player = Player::new(None, None);
@@ -3872,6 +3973,35 @@ mod tests {
             Some(format!("Skipped 1 unreadable MP3 file(s).\nb.mp3: {error}"))
         );
         assert!(player.loaded && !player.audio.finished());
+    }
+
+    #[test]
+    fn library_skips_unreadable_tracks_in_mixed_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad_mp3 = dir.path().join("a.mp3");
+        let bad_flac = dir.path().join("b.flac");
+        let wav = dir.path().join("c.wav");
+        std::fs::write(&bad_mp3, b"invalid MP3 contents").unwrap();
+        std::fs::write(&bad_flac, b"invalid FLAC contents").unwrap();
+        std::fs::write(&wav, include_bytes!("../tests/fixtures/audio-test.wav")).unwrap();
+        let error = c60::audio::open_mp3(&bad_mp3).err().unwrap();
+
+        let ctx = view_context();
+        let (mixer, _output) = rodio::mixer::mixer(1, CROSSFADE_RATE as u32);
+        let mut player = Player::new(None, None);
+        player.audio = Audio::with_mixer(mixer);
+        index_mode_test_library(&mut player, &ctx, dir.path());
+        click_button(&mut player, &ctx, "Next");
+
+        assert_eq!(player.session.queue.current(), Some(wav.as_path()));
+        assert!(player.session.queue.upcoming().is_empty());
+        assert!(player.loaded && !player.audio.finished());
+        assert_eq!(
+            player.status,
+            Some(format!(
+                "Skipped 2 unreadable audio file(s).\na.mp3: {error}"
+            ))
+        );
     }
 
     fn assert_repeat_state(player: &mut Player, ctx: &Context, armed: bool) {
@@ -4194,7 +4324,7 @@ mod tests {
         let before = player.session.queue.clone();
         click_button(&mut player, &ctx, "Repeat");
         std::fs::write(&track, b"invalid MP3 contents").unwrap();
-        let error = open_mp3(&track).err().unwrap();
+        let error = c60::audio::open_mp3(&track).err().unwrap();
         finish_track(&mut player, &ctx, &mut output);
         assert_eq!(player.session.queue, before);
         assert_eq!(player.status, Some(format!("standalone.mp3: {error}")));
@@ -4346,7 +4476,6 @@ mod tests {
                 remote.open(a.clone());
                 click_button(&mut ui, &ui_ctx, "Shuffle");
                 click_button(&mut remote, &remote_ctx, "Shuffle");
-                // Compare both inputs with the same shuffle order.
                 remote.shuffle.as_mut().unwrap().order = ui.shuffle.as_ref().unwrap().order.clone();
             }
             for (index, (command, button)) in [
@@ -4437,7 +4566,6 @@ mod tests {
         let (mixer, _output) = rodio::mixer::mixer(2, 44_100);
         player.audio = Audio::with_mixer(mixer);
         let ctx = view_context();
-        // No bus is started and no process-wide environment is changed.
         let address = format!("unix:path={}", dir.path().join("missing-bus").display());
         player.mpris = Some(mpris::Service::start_at_address(address, || {}).unwrap());
         let deadline = std::time::Instant::now() + Duration::from_secs(2);

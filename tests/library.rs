@@ -17,6 +17,38 @@ fn tagged(path: &Path, title: &str, artist: &str, album: &str) {
     tag.write_to_path(path, Version::Id3v24).unwrap();
 }
 
+#[test]
+fn discovers_flac_and_wav_and_reads_their_tags() {
+    let root = tempdir().unwrap();
+    let nested = root.path().join("disc");
+    fs::create_dir(&nested).unwrap();
+    let flac = nested.join("01.FLAC");
+    let wav = nested.join("02.WaV");
+    let untagged = nested.join("Plain tone.wav");
+    fs::write(&flac, include_bytes!("fixtures/audio-test.flac")).unwrap();
+    fs::write(&wav, include_bytes!("fixtures/audio-test.wav")).unwrap();
+    fs::write(
+        &untagged,
+        b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\x01\0",
+    )
+    .unwrap();
+    let mut library = Library::new(vec![root.path().into()]);
+    await_change(&mut library, |l| l.tracks().len() == 3);
+    assert_eq!(library.warning(), None);
+    for (path, title, artist, album) in [
+        (&flac, "Flac title", "Flac artist", "Flac album"),
+        (&wav, "Wave title", "Wave artist", "Wave album"),
+        (&untagged, "Plain tone", "", ""),
+    ] {
+        let track = library.search(title).next().unwrap();
+        assert_eq!(&track.path, path);
+        assert_eq!(
+            (&*track.title, &*track.artist, &*track.album),
+            (title, artist, album)
+        );
+    }
+}
+
 fn await_change(library: &mut Library, expected: impl Fn(&Library) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -49,7 +81,7 @@ fn reconciles_existing_mp3s_and_searches_metadata() {
     v1[33..42].copy_from_slice(b"Road Band");
     v1[63..71].copy_from_slice(b"Old Disc");
     fs::write(&legacy, v1).unwrap();
-    fs::write(nested.join("ignored.flac"), []).unwrap();
+    fs::write(nested.join("ignored.ogg"), []).unwrap();
     fs::create_dir(nested.join("directory.mp3")).unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(root.path(), nested.join("loop")).unwrap();
