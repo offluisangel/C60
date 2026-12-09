@@ -33,6 +33,9 @@ symphonia = { version = "0.5", default-features = false }
 tempfile = "3"
 walkdir = "2"
 
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 raw-window-handle = { version = "0.6", optional = true }
 
