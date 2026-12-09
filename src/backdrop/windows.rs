@@ -32,7 +32,9 @@ pub(super) fn apply(frame: &eframe::Frame, requested: bool) -> bool {
         BackdropState::Active => true,
         BackdropState::Inactive => false,
         BackdropState::Unknown => {
-            eprintln!("C60: failed to reset the Windows system backdrop after the requested state could not be applied");
+            eprintln!(
+                "C60: failed to reset the Windows system backdrop after the requested state could not be applied"
+            );
             false
         }
     }
@@ -60,27 +62,33 @@ mod tests {
 
     #[test]
     fn reports_reset_failure_without_claiming_backdrop_is_active() {
-        let mut results = [0, -1].into_iter();
-        let state = apply_backdrop(true, |_| results.next().unwrap());
+        let mut results = [(true, -1), (false, -1)].into_iter();
+        let state = apply_backdrop(true, |acrylic| {
+            let (expected_acrylic, status) = results.next().unwrap();
+            assert_eq!(acrylic, expected_acrylic);
+            status
+        });
 
         assert!(matches!(state, BackdropState::Unknown));
+        assert!(results.next().is_none());
     }
 
     #[test]
     fn uses_acrylic_only_when_requested_and_dwm_accepts_it() {
-        for (requested, status, expected, expected_calls) in [
-            (true, 0, BackdropState::Active, &[true][..]),
-            (true, 1, BackdropState::Active, &[true]),
-            (true, -1, BackdropState::Inactive, &[true, false]),
-            (false, 0, BackdropState::Inactive, &[false]),
-            (false, -1, BackdropState::Unknown, &[false]),
+        for (requested, expected, steps) in [
+            (true, BackdropState::Active, &[(true, 0)][..]),
+            (true, BackdropState::Active, &[(true, 1)]),
+            (true, BackdropState::Inactive, &[(true, -1), (false, 0)]),
+            (false, BackdropState::Inactive, &[(false, 0)]),
+            (false, BackdropState::Unknown, &[(false, -1)]),
         ] {
-            let mut calls = Vec::new();
+            let mut steps = steps.iter().copied();
             let effective = apply_backdrop(requested, |acrylic| {
-                calls.push(acrylic);
+                let (expected_acrylic, status) = steps.next().unwrap();
+                assert_eq!(acrylic, expected_acrylic);
                 status
             });
-            assert_eq!(calls, expected_calls);
+            assert!(steps.next().is_none());
             assert!(matches!(
                 (effective, expected),
                 (BackdropState::Active, BackdropState::Active)
