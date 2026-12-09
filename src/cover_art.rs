@@ -120,7 +120,6 @@ impl Worker {
             .name("audio-cover-reader".into())
             .spawn(move || {
                 while let Ok(first) = pending.recv() {
-                    // Skip selections that changed while the previous decode was in progress.
                     let (revision, path) = pending.try_iter().last().unwrap_or(first);
                     if deliver.send((revision, read_cover(&path))).is_err() {
                         break;
@@ -188,8 +187,6 @@ impl Artwork {
         self.cover = image.map(Arc::new);
         self.fade = None;
         if ctx.style().animation_time > 0.0 {
-            // Retarget from the pixels actually painted, not the previous
-            // destination: an interrupted blend must not jump to either cover.
             let from = self.shown.as_ref().map(|(pixels, _)| pixels.clone());
             let to = self.cover.clone();
             self.fade = Some(CoverFade {
@@ -326,7 +323,6 @@ impl ThumbnailWorker {
 pub struct Thumbnails {
     worker: Option<ThumbnailWorker>,
     pending: bool,
-    // Oldest insertion first. Failed decodes share the same capacity as textures.
     cache: VecDeque<(PathBuf, Option<TextureHandle>)>,
     icon: Option<TextureHandle>,
 }
@@ -604,8 +600,6 @@ mod tests {
             assert!(images.next().is_none());
             let bounds = mesh.calc_bounds();
             let pixels = &self.textures[&mesh.texture_id];
-            // Sample away from the rounded/antialiased edges: once outside the
-            // inset logo footprint, and once where the logo has a solid mark.
             let samples = [egui::vec2(0.12, 0.5), egui::vec2(0.5, 0.35)].map(|uv| {
                 let point = rect.min + uv * rect.size();
                 if bounds.contains(point) {
@@ -647,7 +641,7 @@ mod tests {
             let (revision, _) = ui.select(track, 0.0);
             ui.resolve(revision, Some(Color32::RED));
             assert_eq!(ui.draw(Some(track), 0.01), [Color32::RED; 2]);
-            ui.motion(0.5); // Positive enables the dedicated 180 ms duration.
+            ui.motion(0.5);
             ui
         }
     }

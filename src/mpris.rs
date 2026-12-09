@@ -1,4 +1,3 @@
-//! Linux desktop MPRIS bridge. Only the worker owns a D-Bus connection.
 
 use std::{
     collections::HashMap,
@@ -208,7 +207,6 @@ async fn drive(
             return Poll::Ready(result);
         }
         if tick.as_mut().poll(cx).is_ready() {
-            // Give cancellation a chance to run even if the bus stays busy.
             tick.set(connection.executor().tick());
             cx.waker().wake_by_ref();
         }

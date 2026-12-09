@@ -324,8 +324,6 @@ impl Player {
             }
             Ok(false) => false,
             Err(_) => {
-                // Don't reopen a bad candidate on every frame. Let the usual
-                // end-of-track path handle unreadable tracks and report errors.
                 self.failed_crossfade = Some(path.to_path_buf());
                 false
             }
@@ -623,7 +621,6 @@ impl Player {
     fn options_menu(&mut self, ui: &mut egui::Ui) {
         let button = transport_style::button(ui, Icon::Options, 28.0, true);
         if self.about == AboutDialog::ReturningFocus {
-            // egui keeps the previous modal's input barrier for one more pass.
             if ui.memory(|memory| memory.allows_interaction(ui.layer_id())) {
                 button.request_focus();
                 self.about = AboutDialog::Closed;
@@ -712,7 +709,6 @@ impl Player {
                 {
                     self.updates.start(ui.ctx());
                 }
-                // Reserve room so a result arriving mid-click cannot move Close.
                 let result_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
                 ui.allocate_ui_with_layout(
                     egui::vec2(WIDTH, result_height),
@@ -1495,8 +1491,6 @@ fn thumbnail_rows(
     spacing: f32,
     clip: egui::Rangef,
 ) -> impl Iterator<Item = usize> {
-    // show_rows includes an extra row below the viewport for painting/scrolling.
-    // Thumbnails only need rows that actually intersect the painted area.
     rows.enumerate().filter_map(move |(offset, index)| {
         let row_top = top + offset as f32 * (row_height + spacing);
         (row_top < clip.max && row_top + row_height > clip.min).then_some(index)
@@ -1729,7 +1723,6 @@ mod tests {
             assert_eq!(label.galley.elided, elided, "elision of {target}");
             let position = label.visual_bounding_rect().center();
 
-            // Move once, then hold the pointer still past the delay and popup sizing pass.
             let mut max_extra_labels = 0;
             for tick in 1..=12 {
                 let hovered = player_frame(
@@ -2516,7 +2509,6 @@ mod tests {
             view.player.session.queue.current(),
             Some(Path::new("current.mp3"))
         );
-        // Remove still targets only the visible occurrence after a reorder.
         let buttons = queue_controls(&after, "Remove from queue");
         let first = buttons[0].rect.center();
         let other = buttons[2].rect.center();
@@ -3336,7 +3328,6 @@ mod tests {
         let close = frame(&mut player, &ctx, egui::RawInput::default())["Close"];
         click_button(&mut player, &ctx, "Check for updates");
         wait_for_update_check(&mut player, &ctx);
-        // The release notice must not displace the existing Close target.
         assert_eq!(
             frame(&mut player, &ctx, egui::RawInput::default())["Close"],
             close
@@ -3534,7 +3525,6 @@ mod tests {
     }
 
     const CROSSFADE_RATE: usize = 48_000;
-    // The fixture lasts about 400 ms; a short-to-short fade can start after half.
     const CROSSFADE_READY: usize = CROSSFADE_RATE / 4 + 55;
 
     fn crossfade_checkbox(
@@ -3544,7 +3534,6 @@ mod tests {
     ) -> egui::accesskit::NodeId {
         use egui::accesskit::{Action, Role, Toggled};
 
-        // Let the popup settle after its initial sizing frame.
         player_frame(player, ctx, egui::RawInput::default());
         let output = player_frame(player, ctx, egui::RawInput::default());
         let update = output.platform_output.accesskit_update.unwrap();
@@ -3776,7 +3765,6 @@ mod tests {
         let library = tempfile::tempdir().unwrap();
         let queued = tempfile::tempdir().unwrap();
         let a = copied_track(library.path(), "a.mp3");
-        // This longer library candidate would be ready before the short queue head.
         let longer = library.path().join("b.mp3");
         let bytes = include_bytes!("../tests/fixtures/audio-test.mp3");
         std::fs::write(&longer, bytes[192..].repeat(4)).unwrap();
@@ -3794,8 +3782,6 @@ mod tests {
         let before = player.session.queue.clone();
         player.status = Some("keep until a track starts".into());
 
-        // Compare the output while the UI toggles the setting to a mixer with
-        // the same real overlap and no UI actions.
         let (reference_mixer, mut reference_output) = rodio::mixer::mixer(1, CROSSFADE_RATE as u32);
         let mut reference = Audio::with_mixer(reference_mixer);
         reference.load(&a, Duration::ZERO, false).unwrap();
@@ -4490,7 +4476,6 @@ mod tests {
                 remote.open(a.clone());
                 click_button(&mut ui, &ui_ctx, "Shuffle");
                 click_button(&mut remote, &remote_ctx, "Shuffle");
-                // Compare both inputs with the same shuffle order.
                 remote.shuffle.as_mut().unwrap().order = ui.shuffle.as_ref().unwrap().order.clone();
             }
             for (index, (command, button)) in [
@@ -4581,7 +4566,6 @@ mod tests {
         let (mixer, _output) = rodio::mixer::mixer(2, 44_100);
         player.audio = Audio::with_mixer(mixer);
         let ctx = view_context();
-        // No bus is started and no process-wide environment is changed.
         let address = format!("unix:path={}", dir.path().join("missing-bus").display());
         player.mpris = Some(mpris::Service::start_at_address(address, || {}).unwrap());
         let deadline = std::time::Instant::now() + Duration::from_secs(2);

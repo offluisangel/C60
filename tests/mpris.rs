@@ -334,7 +334,6 @@ fn forwards_commands_in_fifo_order_despite_stale_snapshot_capabilities() {
     assert!(!player.get_property::<bool>("CanPause").unwrap());
     assert!(!player.get_property::<bool>("CanGoPrevious").unwrap());
 
-    // All calls arrive before the UI can drain the queue or update the snapshot.
     let calls = [
         ("Play", PlaybackCommand::Play),
         ("Pause", PlaybackCommand::Pause),
@@ -499,7 +498,6 @@ fn handles_missing_bus_and_cancels_stalled_startup() {
     let (peer, _) = wait_for("worker did not attempt to connect", || {
         listener.accept().ok()
     });
-    // A socket that never responds to authentication must not stop the UI or hold up shutdown.
     service.publish(Snapshot::default());
     drop(service);
     peer.set_nonblocking(true).unwrap();

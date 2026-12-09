@@ -1072,7 +1072,6 @@ mod tests {
                 })
                 .to_vec()
         };
-        // Like the seek slider, the volume slider is reached through keyboard focus.
         for _ in 0..2 {
             assert!(!volume_frame(&ctx, &mut volume, width, keystroke(egui::Key::Tab)).0);
         }

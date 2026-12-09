@@ -53,7 +53,6 @@ fn open_decoder(path: &Path, format: AudioFormat) -> Result<Decoder<BufReader<Fi
                 _ => decode_error("file contents do not match the extension"),
             });
         }
-        // The File conversion keeps the byte length available for duration and seeking.
         let mut decoder = Decoder::try_from(file).map_err(|e| decode_error(&e.to_string()))?;
         if decoder.current_span_len() == Some(0) {
             if decoder.next().is_none() {
@@ -85,14 +84,11 @@ fn matches_extension(file: &mut File, format: AudioFormat) -> Result<bool, Decod
             }
         }
     };
-    // The cloned file used by the probe shares the cursor with the original.
     file.rewind().map_err(io_error)?;
     Ok(matched)
 }
 
 fn probe_mp3(file: File) -> Result<bool, DecoderError> {
-    // Rodio probes ahead past junk and metadata. Check the same probe and track
-    // selection it uses, rather than treating an extension or hint as a constraint.
     let source = MediaSourceStream::new(Box::new(file), Default::default());
     let options = FormatOptions {
         enable_gapless: true,
@@ -188,7 +184,7 @@ struct FadingSource {
     decoder: Decoder<BufReader<File>>,
     clock: Arc<TrackClock>,
     fade_in: Option<FadeIn>,
-    fade_out: Option<(f64, f64)>, // source time at fade start, window in seconds
+    fade_out: Option<(f64, f64)>,
     elapsed: f64,
     channels_left: u16,
     gain: f32,

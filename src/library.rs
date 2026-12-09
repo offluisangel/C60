@@ -275,7 +275,6 @@ fn read_track(path: PathBuf, format: AudioFormat) -> Track {
             tag.album().unwrap_or_default().to_owned(),
         )
     } else if let Some(file) = read_container_tags(&path, false) {
-        // A WAV may have a primary ID3 tag for cover art and separate RIFF INFO text.
         let field = |key| {
             file.primary_tag()
                 .into_iter()

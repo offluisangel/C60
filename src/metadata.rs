@@ -15,7 +15,6 @@ use crate::AudioFormat;
 
 pub const MAX_TAG_SIZE: usize = 12 * 1024 * 1024;
 
-/// Reads native FLAC and WAV metadata without reading audio properties.
 pub fn read_container_tags(path: &Path, artwork: bool) -> Option<TaggedFile> {
     let file_type = match AudioFormat::from_path(path)? {
         AudioFormat::Flac => FileType::Flac,
@@ -42,8 +41,6 @@ pub fn read_container_tags(path: &Path, artwork: bool) -> Option<TaggedFile> {
     .flatten()
 }
 
-// Lofty limits single allocations. Also cap the total bytes read across tags,
-// without preventing seeks over audio data to metadata at the end of a WAV.
 struct MetadataReader {
     file: BufReader<File>,
     remaining: usize,

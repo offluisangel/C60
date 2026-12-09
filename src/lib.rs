@@ -17,7 +17,6 @@ pub enum AudioFormat {
 }
 
 impl AudioFormat {
-    /// Classifies supported filename extensions, ignoring ASCII case.
     pub fn from_path(path: &std::path::Path) -> Option<Self> {
         let extension = path.extension()?;
         if extension.eq_ignore_ascii_case("mp3") {
@@ -40,7 +39,6 @@ impl AudioFormat {
     }
 }
 
-/// Returns whether the filename uses the MP3 extension, ignoring ASCII case.
 pub fn is_mp3(path: &std::path::Path) -> bool {
     AudioFormat::from_path(path) == Some(AudioFormat::Mp3)
 }

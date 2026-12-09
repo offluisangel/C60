@@ -6,7 +6,6 @@ use c60::audio::{Audio, CROSSFADE_DURATION, open_mp3};
 use rodio::Source;
 use rodio::mixer::{MixerSource, mixer};
 
-// 440 Hz sine, 0.4 s, mono at 48 kHz, 64 kbps CBR with an Info header, no ID3.
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/audio-test.mp3");
 const START: Duration = Duration::from_millis(100);
 
@@ -125,7 +124,6 @@ fn plays_and_seeks_flac_and_wav_without_losing_playback_state() {
             "wrong.mp3",
         ),
     ] {
-        // Sink stops are polled by Rodio; don't carry an outgoing sink into the next case.
         let (mut audio, mut output) = player();
         let path = root.path().join(name);
         fs::write(&path, bytes).unwrap();
@@ -191,7 +189,6 @@ fn paused_load_is_silent_and_plays_from_the_requested_sample_at_saved_volume() {
     expected.try_seek(START).unwrap();
     audio.play();
     assert!(!audio.is_paused());
-    // Rodio polls the play flag every ~5ms. Skip the silence before it takes effect.
     let actual = output.by_ref().take(512).skip_while(|&s| s == 0.0).take(64);
     let expected = expected
         .skip_while(|&s| s == 0.0)
@@ -270,7 +267,6 @@ fn seek_keeps_pause_state_and_failed_replacement_leaves_the_current_track() {
     assert_eq!(audio.position(), Duration::ZERO);
     assert!(!audio.is_paused());
     assert!(output.by_ref().take(48_000).any(|s| s.abs() > 0.01));
-    // Pull enough samples to drive the source to EOS without a device or sleeps.
     output.by_ref().take(48_000).for_each(drop);
     assert!(audio.finished());
     assert_eq!(audio.position(), duration);
@@ -289,8 +285,6 @@ fn seek_keeps_pause_state_and_failed_replacement_leaves_the_current_track() {
 }
 
 const RATE: usize = 48_000;
-// About 250 ms plus half a 440-Hz cycle, so the two fixture copies are
-// out of phase and the mixed output is distinguishable from either track.
 const SHORT_FADE_START: usize = RATE / 4 + 55;
 
 fn samples(output: &mut MixerSource, count: usize) -> Vec<f32> {
@@ -312,8 +306,6 @@ fn assert_samples_close(actual: &[f32], expected: impl IntoIterator<Item = f32>,
 }
 
 fn long_fixture(path: &Path, copies: usize) {
-    // Remove the short fixture's Info header, so the MP3 reader derives the
-    // duration from the actual number of 192-byte CBR frames in the file.
     let bytes = fs::read(fixture()).unwrap();
     fs::write(path, bytes[192..].repeat(copies)).unwrap();
 }
@@ -334,7 +326,6 @@ fn short_crossfade_mixes_both_tracks_with_linear_gain_and_leaves_a_solo_tail() {
     let window = end - SHORT_FADE_START;
     assert!(window < end / 2);
 
-    // Deferred attempts do not touch the current track and reuse an open decoder.
     assert!(!audio.crossfade_to(&incoming).unwrap());
     fs::rename(&incoming, root.path().join("prepared.mp3")).unwrap();
     let clean = samples(&mut dry, end);
@@ -347,8 +338,6 @@ fn short_crossfade_mixes_both_tracks_with_linear_gain_and_leaves_a_solo_tail() {
     assert_eq!(audio.duration(), Some(duration));
     assert!(!audio.is_paused());
     assert!(!audio.finished());
-    // This longer candidate would otherwise be eligible, but no third sink
-    // may start while the original outgoing track is still audible.
     assert!(!audio.crossfade_to(&next).unwrap());
     assert_eq!(audio.duration(), Some(duration));
 
@@ -365,8 +354,6 @@ fn short_crossfade_mixes_both_tracks_with_linear_gain_and_leaves_a_solo_tail() {
             .any(|(&a, &dry_outgoing)| (a - dry_outgoing).abs() > 0.02)
     );
     assert!(!audio.finished());
-    // Allow the sink's position poll at the boundary; the remainder is the
-    // untouched incoming track at full gain, with no outgoing contribution.
     let tail = samples(&mut output, 2400);
     assert_samples_close(
         &tail[480..],
@@ -385,7 +372,6 @@ fn long_tracks_use_the_eight_second_window() {
     let outgoing = root.path().join("outgoing.mp3");
     let incoming = root.path().join("incoming.mp3");
     long_fixture(&outgoing, 24);
-    // The next track must be at least 16 s long for the full eight-second overlap.
     long_fixture(&incoming, 40);
     let (mut audio, mut output) = player();
     audio.load(&outgoing, Duration::ZERO, false).unwrap();
@@ -408,7 +394,6 @@ fn long_tracks_use_the_eight_second_window() {
 
     let (mut reference, mut dry) = player();
     reference.load(&incoming, Duration::ZERO, false).unwrap();
-    // At 7.5 s the outgoing track must still affect the mix.
     let count = RATE * 15 / 2;
     let mixed = samples(&mut output, count);
     let clean = samples(&mut dry, count);
@@ -418,7 +403,6 @@ fn long_tracks_use_the_eight_second_window() {
             .zip(&clean[count - 2400..])
             .any(|(&a, &b)| (a - b).abs() > 0.001)
     );
-    // After eight seconds the envelope is fully open and the previous sink is gone.
     let mixed = samples(&mut output, RATE);
     let clean = samples(&mut dry, RATE);
     assert_samples_close(
@@ -461,7 +445,6 @@ fn master_volume_and_pause_apply_to_both_tracks_without_spending_the_overlap() {
     samples(&mut output, 960);
     samples(&mut dry, 960);
     let position = audio.position();
-    // Extra silence is a multiple of Rodio's 240-sample sink control poll.
     assert!(samples(&mut output, 24_000).iter().all(|&s| s == 0.0));
     assert_eq!(audio.position(), position);
     assert!(!audio.finished());
@@ -487,7 +470,7 @@ fn unavailable_or_invalid_crossfade_keeps_the_current_track_and_samples() {
         .windows(4)
         .position(|tag| tag == b"Info")
         .unwrap();
-    bytes[info + 4..info + 8].fill(0); // No frame count in the Info header.
+    bytes[info + 4..info + 8].fill(0);
     fs::write(&unknown, bytes).unwrap();
     assert_eq!(open_mp3(&unknown).unwrap().total_duration(), None);
 
